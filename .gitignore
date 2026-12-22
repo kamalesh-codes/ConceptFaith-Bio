@@ -62,6 +62,7 @@ experiments/splits/*
 notes/
 draft/
 results/
+refs.bib
 novelty_update.md
 two_week_plan.md
 AGENTS.md
