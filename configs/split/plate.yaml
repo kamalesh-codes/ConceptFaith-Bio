@@ -1,0 +1,6 @@
+# Plate-grouped 4-fold robustness split, all 13 classes in test
+name: plate
+n_folds: 4
+inner_folds: 3
+fold_column: null
+include_dmso_in_test: true

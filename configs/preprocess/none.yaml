@@ -1,0 +1,3 @@
+# No winsorization, z-scoring only
+winsor: null
+clip_sd: null

@@ -1,0 +1,14 @@
+device: auto
+max_epochs: 30
+patience: 6
+batch_size: 64
+lr: 5.0e-4
+weight_decay: 1.0e-4
+num_workers: 4
+amp: true
+augment: true                  # random flips + 90-degree rotations, train only
+grad_clip: 5.0
+class_weight: true
+pretrained: true               # torchvision ResNet-18 ImageNet weights
+resume: true
+force: false

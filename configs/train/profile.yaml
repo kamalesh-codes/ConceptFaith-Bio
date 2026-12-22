@@ -1,0 +1,12 @@
+device: auto                   # auto | cpu | cuda
+max_epochs: 200
+patience: 25
+batch_size: 64
+lr: 1.0e-3
+weight_decay: 1.0e-4
+concept_weight: 1.0            # weight on concept MSE for vCBM / IB-CBM
+class_weight: true
+num_threads: 4                  # fixed CPU thread cap for reproducible profile tensors
+amp: true
+resume: true                   # skip cached (fold, seed) parts
+force: false                   # recompute selected parts

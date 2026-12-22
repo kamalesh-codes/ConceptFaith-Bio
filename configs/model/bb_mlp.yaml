@@ -1,0 +1,4 @@
+name: BB-MLP
+kind: bb_mlp
+hidden: [256, 128]
+dropout: 0.2

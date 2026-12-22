@@ -1,0 +1,43 @@
+# @package _global_
+# Shared defaults for every ConceptFaith-Bio command. No repository paths are
+# hardcoded: override paths.* or set CONCEPTFAITH_ROOT / CONCEPTFAITH_DATA /
+# CONCEPTFAITH_OUTPUTS / CONCEPTFAITH_IMAGE_CACHE.
+seed: 20261221
+deterministic: true
+# Seed grid: 5 seeds for stochastic models (BB-LR and linear CO-TRUE use seed 0).
+seeds: [0, 1, 2, 3, 4]
+
+paths:
+  root: null            # repository root (env CONCEPTFAITH_ROOT)
+  data_root: null       # default <root>/sources/downloads/data (env CONCEPTFAITH_DATA)
+  experiments_dir: null # default <root>/experiments (env CONCEPTFAITH_EXPERIMENTS)
+  output_root: null     # default <root>/outputs (env CONCEPTFAITH_OUTPUTS)
+  run_name: null        # subdirectory of output_root; set per experiment config
+  allow_experiments_runs: false  # do not touch verified experiments/runs by default
+
+eval:
+  n_boot: 10000
+  boot_seed: 20261221
+  robustness:
+    jitter_low: 0.85
+    jitter_high: 1.15
+    n_jitter_draws: 5
+    illumination_fraction: 0.20
+    seed: 20261221
+    batch_size: 64
+    amp: true
+    n_boot: 2000
+
+audit:
+  n_boot: 5000
+  h1:
+    # residual-probe models; requires <model>_oof_concepts.csv + fold/seed checkpoints
+    models: [vCBM, mCBM]
+    inner_folds: 3
+    seeds: [0, 1, 2]
+    early_stop_holdout_fraction: 0.25
+    n_perm: 1000
+
+ablations:
+  variants: all
+  models: [CO-TRUE]

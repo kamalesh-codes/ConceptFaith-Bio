@@ -1,0 +1,6 @@
+# Random well-level 4-fold control, DMSO train-only (data-leakage control)
+name: random
+n_folds: 4
+inner_folds: 3
+fold_column: null
+include_dmso_in_test: false

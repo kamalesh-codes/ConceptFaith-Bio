@@ -1,0 +1,15 @@
+# @package _global_
+defaults:
+  - /base: default
+  - /data: profile
+  - /model: co_true
+  - /split: primary
+  - /train: profile
+  - /preprocess: default
+  - /wandb: disabled
+  - _self_
+paths:
+  run_name: ablations
+ablations:
+  variants: all
+  models: [CO-TRUE]

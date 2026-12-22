@@ -1,0 +1,3 @@
+# Train-fold-only winsorization (1st/99th percentiles) then z-scoring
+winsor: [1.0, 99.0]
+clip_sd: null

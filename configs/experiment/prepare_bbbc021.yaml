@@ -1,0 +1,12 @@
+# @package _global_
+defaults:
+  - /base: default
+  - /data: image
+  - /wandb: disabled
+  - _self_
+paths:
+  run_name: prepare
+data:
+  # Delete each downloaded plate ZIP after its fields are cached (never deletes
+  # files under /kaggle/input). Set false to keep archives for re-runs.
+  delete_zips: true

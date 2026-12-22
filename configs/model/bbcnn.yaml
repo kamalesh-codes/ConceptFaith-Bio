@@ -1,0 +1,4 @@
+name: BB-CNN
+kind: bbcnn
+arch: resnet18
+dropout: 0.0

@@ -1,0 +1,14 @@
+# @package _global_
+defaults:
+  - /base: default
+  - /data: profile
+  - /model: ibcbm
+  - /split: loco
+  - /train: profile
+  - /preprocess: default
+  - /wandb: disabled
+  - _self_
+paths:
+  run_name: loco
+models: [BB-LR, BB-MLP, CO-TRUE, vCBM, mCBM, IB-CBM]
+

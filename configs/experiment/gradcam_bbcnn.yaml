@@ -1,0 +1,11 @@
+# @package _global_
+defaults:
+  - /base: default
+  - /data: image
+  - /model: bbcnn
+  - /split: primary
+  - /train: cnn
+  - /wandb: disabled
+  - _self_
+paths:
+  run_name: primary

@@ -1,0 +1,14 @@
+# @package _global_
+defaults:
+  - /base: default
+  - /data: profile
+  - /model: ibcbm
+  - /split: random
+  - /train: profile
+  - /preprocess: default
+  - /wandb: disabled
+  - _self_
+paths:
+  run_name: random
+models: [BB-LR, BB-MLP, CO-TRUE, vCBM, mCBM, IB-CBM]
+

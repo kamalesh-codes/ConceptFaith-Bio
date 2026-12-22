@@ -1,0 +1,4 @@
+name: CO-TRUE
+kind: co_true
+concept_head: linear           # linear | mlp (section-8 ablation)
+head_hidden: 32

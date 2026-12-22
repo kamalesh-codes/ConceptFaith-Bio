@@ -1,0 +1,5 @@
+name: IB-CBM
+kind: ibcbm
+hidden: 128
+# beta selected per (fold, seed) by inner 3-fold compound-grouped CV
+beta_grid: [1.0e-4, 1.0e-3, 1.0e-2, 1.0e-1]

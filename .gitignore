@@ -1,0 +1,68 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.env
+.env.*
+
+# Test / tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Hydra
+.hydra/
+multirun/
+outputs/
+wandb/
+checkpoints/
+
+# Data, caches, generated artifacts (never commit)
+data/
+datasets/
+*.npy
+*.npz
+*.pt
+*.pth
+*.ckpt
+*.tif
+*.tiff
+*.zip
+*.csv.gz
+
+# Agent/editor tooling
+.opencode/
+
+# OS noise
+.DS_Store
+Thumbs.db
+
+# Downloaded public data under the read-only sources tree
+sources/downloads/data/
+sources/*
+
+# Project-internal material that is not part of the public code release.
+# The experiment *outputs* (OOF CSVs, checkpoints, metrics, figures) and the
+# working notes/draft stay local; the three derived input tables below are
+# committed because the profile pipeline needs them and they are not public
+# downloads (see README, "Inputs").
+experiments/*
+!experiments/concept-bank.csv
+!experiments/concept-features.csv
+!experiments/splits/
+experiments/splits/*
+!experiments/splits/wells_632_metadata.csv
+notes/
+draft/
+results/
+novelty_update.md
+two_week_plan.md
+AGENTS.md
+*.log

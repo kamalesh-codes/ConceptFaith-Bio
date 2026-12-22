@@ -1,0 +1,6 @@
+# Compound-grouped 4-fold CV, DMSO train-only (frozen primary split column)
+name: primary
+n_folds: 4
+inner_folds: 3
+fold_column: null
+include_dmso_in_test: false

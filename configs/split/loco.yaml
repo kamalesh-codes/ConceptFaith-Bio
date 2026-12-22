@@ -1,0 +1,6 @@
+# Leave-one-compound-out over the 38 treated compounds (DMSO train-only)
+name: loco
+n_folds: 38
+inner_folds: 3
+fold_column: null
+include_dmso_in_test: false
