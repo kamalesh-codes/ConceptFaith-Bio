@@ -238,9 +238,24 @@ python -m conceptfaith.cli.prepare_bbbc021 --config-name experiment/prepare_bbbc
     --cache-dir outputs/image_cache
 ```
 
-Options: `data.image.download=true|false`, `data.image.delete_zips=true|false` (per-plate deletion; archives under `/kaggle/input` are never deleted), `data.image.zips_dir`, `data.image.zips_search_roots` (read-only search roots for attached ZIP datasets), `data.image.image_csv`, `data.image.wells_csv`, `data.image.urls_file`, `data.image.max_plates`, `data.image.plates`.
+
+A plate source can be either a ZIP archive (`BBBC021_v1_images_<plate>.zip`, downloaded or attached) **or an already-extracted TIFF directory** — e.g. the public Kaggle dataset `stanleyhua/bbbc021`, which mirrors the 55 archives as `BBBC021_v1_images_<plate>/<plate>/*.tif` with the same 39,600 file names as `BBBC021_v1_image.csv`. Both are found automatically under `data.image.zips_search_roots` and `/kaggle/input/**`.
 
 A partial cache is explicitly marked `complete: false`; training and evaluation refuse to start until all 55 plates are complete. `--force` re-extracts selected plates.
+
+Options: `data.image.download=true|false`, `data.image.delete_zips=true|false` (per-plate deletion; archives under `/kaggle/input` are never deleted), `data.image.zips_dir`, `data.image.zips_search_roots` (read-only search roots for attached ZIP datasets or extracted TIFF trees), `data.image.image_csv`, `data.image.wells_csv`, `data.image.urls_file`, `data.image.max_plates`, `data.image.plates`.
+
+### Kaggle: no download needed
+
+Attach the public dataset `stanleyhua/bbbc021` (47 GB, read-only) to the notebook and prepare the cache straight into `/kaggle/working/image_cache`:
+
+```bash
+python -m conceptfaith.cli.prepare_bbbc021 --config-name experiment/prepare_bbbc021 \
+    --cache-dir /kaggle/working/image_cache \
+    --set data.image.download=false --set data.image.zips_search_roots=[/kaggle/input/bbbc021]
+```
+
+`zips_search_roots` may be omitted when the dataset is attached at the default `/kaggle/input/<dataset>` path (auto-discovery), but passing it is deterministic. Re-run with the same `--cache-dir` to resume; then upload the three cache files as a private dataset for the training notebooks.
 
 ### Image cache auto-discovery (Kaggle-attached datasets)
 
