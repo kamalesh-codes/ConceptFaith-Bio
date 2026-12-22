@@ -18,15 +18,17 @@ venv/
 htmlcov/
 
 # Hydra
-.hydra/
-multirun/
-outputs/
-wandb/
-checkpoints/
+/.hydra/
+/multirun/
+/outputs/
+/wandb/
+/checkpoints/
 
-# Data, caches, generated artifacts (never commit)
-data/
-datasets/
+# Data, caches, generated artifacts (never commit). Anchored to the repository
+# root so that package/config directories named ``data`` (src/conceptfaith/data,
+# configs/data) are NOT ignored.
+/data/
+/datasets/
 *.npy
 *.npz
 *.pt

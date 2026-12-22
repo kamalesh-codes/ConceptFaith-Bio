@@ -1,0 +1,9 @@
+# 632-well mean-profile table (516 CellProfiler features + cell density + 14 concepts)
+kind: profile
+mean_csv: null                 # default <data_root>/bbbc021_per_well_mean.csv.gz
+metadata_csv: null             # default <experiments_dir>/splits/wells_632_metadata.csv
+concept_features_csv: null     # default <experiments_dir>/concept-features.csv
+include_dmso: true
+add_cell_density: true
+concept_subset: full           # full | reduced8 | explicit list
+drop_concepts: []

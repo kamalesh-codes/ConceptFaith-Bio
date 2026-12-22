@@ -1,0 +1,20 @@
+# 224x224 uint16 field cache for the 2,528 fields of the 632 labelled wells
+kind: image
+image_size: 224
+cache_dir: null                # writable dir for the cache (env CONCEPTFAITH_IMAGE_CACHE)
+cache_file: fields_224_uint16.npy
+manifest_file: fields_manifest.csv
+preprocessing_meta: preprocessing_metadata.json
+kaggle_input_root: null        # optional override for /kaggle/input auto-discovery
+zips_search_roots: []          # read-only dirs searched for BBBC021_v1_images_<plate>.zip
+                               # or extracted plate TIFF dirs (e.g. Kaggle 'stanleyhua/bbbc021')
+zips_dir: null                 # default <data_root>/bbbc021_zips (download target)
+urls_file: null                # default <root>/scripts/bbbc021_image_urls.txt
+image_csv: null                # default <data_root>/BBBC021_v1_image.csv
+wells_csv: null                # default <experiments_dir>/splits/wells_632_metadata.csv
+download: true
+delete_zips: false             # per-plate ZIP deletion (never deletes Kaggle input)
+timeout: 300
+force: false
+plates: null                   # optional subset of plate ids to prepare
+max_plates: null               # optional cap of not-yet-completed plates per session
