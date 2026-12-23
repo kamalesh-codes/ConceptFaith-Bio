@@ -316,7 +316,7 @@ def _guard_not_kaggle_input(d: Path) -> None:
     if resolved == root or root in resolved.parents:
         raise PermissionError(
             f"refusing to write image cache under read-only {root}: {resolved}. "
-            "Set data.image.cache_dir to a writable path (e.g. /kaggle/working/image_cache)."
+            "Set data.cache_dir to a writable path (e.g. /kaggle/working/image_cache)."
         )
 
 

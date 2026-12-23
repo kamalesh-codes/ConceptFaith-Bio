@@ -1,0 +1,14 @@
+{
+  "id": "kamaleshcodes/conceptfaith-bio-bb-cnn",
+  "title": "ConceptFaith-Bio BB-CNN",
+  "code_file": "main.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_internet": true,
+  "dataset_sources": ["stanleyhua/bbbc021"],
+  "kernel_sources": [],
+  "competition_sources": [],
+  "keywords": ["biology"]
+}

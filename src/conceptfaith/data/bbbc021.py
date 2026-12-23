@@ -13,7 +13,7 @@ The builder is resumable and supports partial sessions (Kaggle 12 h limit):
   them (unless ``force=true``),
 * ``plates`` restricts work to a subset, ``max_plates`` caps how many plates are
   processed in one invocation,
-* ``data.image.cache_dir`` must point to writable storage; an attached Kaggle
+* ``data.cache_dir`` must point to writable storage; an attached Kaggle
   input dataset containing the ZIPs is searched read-only,
 * a partially built cache is explicitly marked ``complete: false`` in
   ``preprocessing_metadata.json`` and training refuses to start until all
@@ -349,8 +349,8 @@ def prepare_cache(
                 raise FileNotFoundError(
                     f"no source for plate {plate}: no ZIP named BBBC021_v1_images_{plate}.zip in {zips_dir}, "
                     f"no extracted TIFF directory under {[str(r) for r in extra_roots]}, and download=false. "
-                    "Place the ZIP in data.image.zips_dir, attach a dataset with the ZIPs or the extracted "
-                    "plate directories (e.g. Kaggle 'stanleyhua/bbbc021'), or enable data.image.download."
+                    "Place the ZIP in data.zips_dir, attach a dataset with the ZIPs or the extracted "
+                    "plate directories (e.g. Kaggle 'stanleyhua/bbbc021'), or enable data.download."
                 )
             url = _url_for_plate(plate, urls_file)
             if url is None:

@@ -239,11 +239,11 @@ python -m conceptfaith.cli.prepare_bbbc021 --config-name experiment/prepare_bbbc
 ```
 
 
-A plate source can be either a ZIP archive (`BBBC021_v1_images_<plate>.zip`, downloaded or attached) **or an already-extracted TIFF directory** — e.g. the public Kaggle dataset `stanleyhua/bbbc021`, which mirrors the 55 archives as `BBBC021_v1_images_<plate>/<plate>/*.tif` with the same 39,600 file names as `BBBC021_v1_image.csv`. Both are found automatically under `data.image.zips_search_roots` and `/kaggle/input/**`.
+A plate source can be either a ZIP archive (`BBBC021_v1_images_<plate>.zip`, downloaded or attached) **or an already-extracted TIFF directory** — e.g. the public Kaggle dataset `stanleyhua/bbbc021`, which mirrors the 55 archives as `BBBC021_v1_images_<plate>/<plate>/*.tif` with the same 39,600 file names as `BBBC021_v1_image.csv`. Both are found automatically under `data.zips_search_roots` and `/kaggle/input/**`.
 
 A partial cache is explicitly marked `complete: false`; training and evaluation refuse to start until all 55 plates are complete. `--force` re-extracts selected plates.
 
-Options: `data.image.download=true|false`, `data.image.delete_zips=true|false` (per-plate deletion; archives under `/kaggle/input` are never deleted), `data.image.zips_dir`, `data.image.zips_search_roots` (read-only search roots for attached ZIP datasets or extracted TIFF trees), `data.image.image_csv`, `data.image.wells_csv`, `data.image.urls_file`, `data.image.max_plates`, `data.image.plates`.
+Options: `data.download=true|false`, `data.delete_zips=true|false` (per-plate deletion; archives under `/kaggle/input` are never deleted), `data.zips_dir`, `data.zips_search_roots` (read-only search roots for attached ZIP datasets or extracted TIFF trees), `data.image_csv`, `data.wells_csv`, `data.urls_file`, `data.max_plates`, `data.plates`.
 
 ### Kaggle: no download needed
 
@@ -252,7 +252,7 @@ Attach the public dataset `stanleyhua/bbbc021` (47 GB, read-only) to the noteboo
 ```bash
 python -m conceptfaith.cli.prepare_bbbc021 --config-name experiment/prepare_bbbc021 \
     --cache-dir /kaggle/working/image_cache \
-    --set data.image.download=false --set data.image.zips_search_roots=[/kaggle/input/bbbc021]
+    --set data.download=false --set data.zips_search_roots=[/kaggle/input/bbbc021]
 ```
 
 `zips_search_roots` may be omitted when the dataset is attached at the default `/kaggle/input/<dataset>` path (auto-discovery), but passing it is deterministic. Re-run with the same `--cache-dir` to resume; then upload the three cache files as a private dataset for the training notebooks.

@@ -4,7 +4,7 @@ Resumable and partial-session friendly:
 
 * ``--plates`` restricts work to named plates (e.g. ``Week10_40111``),
 * ``--max-plates N`` processes at most N not-yet-completed plates per session,
-* ``--cache-dir DIR`` overrides ``data.image.cache_dir`` (must be writable;
+* ``--cache-dir DIR`` overrides ``data.cache_dir`` (must be writable;
   ``/kaggle/input`` is rejected),
 * already-completed plates in ``completed_plates.json`` are skipped unless
   ``--force``; a partially built cache is marked ``complete: false`` in
@@ -42,7 +42,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_common_args(ap, "experiment/prepare_bbbc021")
     ap.add_argument("--plates", default=None, help="comma-separated plate ids to process in this session")
     ap.add_argument("--max-plates", type=int, default=None, help="max not-yet-completed plates to process this session")
-    ap.add_argument("--cache-dir", default=None, help="override data.image.cache_dir (writable location)")
+    ap.add_argument("--cache-dir", default=None, help="override data.cache_dir (writable location)")
     ap.add_argument("--force", action="store_true", help="re-extract selected plates even if marked completed")
     return ap
 
