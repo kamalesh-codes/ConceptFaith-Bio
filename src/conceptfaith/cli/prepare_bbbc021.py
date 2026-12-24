@@ -61,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
     info = init_distributed_cli(c)
     if non_main_exit(info):
         return 0
-    paths = resolve_paths(c, run_name="prepare")
+    paths = resolve_paths(c)
     wb = start_wandb(c, paths, info, job_type="prepare_bbbc021")
     try:
         plates = [p.strip() for p in args.plates.split(",") if p.strip()] if args.plates else None

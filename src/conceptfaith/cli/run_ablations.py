@@ -59,8 +59,12 @@ def main(argv: list[str] | None = None) -> int:
     folds = parse_id_list(args.fold)
     seeds = parse_id_list(args.seed)
 
+    from omegaconf import OmegaConf
+
+    cfg_paths = OmegaConf.create(as_dict(cfg))
+    OmegaConf.update(cfg_paths, "paths.run_name", "ablations", force_add=True)
     if args.dry_run:
-        paths = resolve_paths(cfg, run_name="ablations")
+        paths = resolve_paths(cfg_paths)
         status = run_ablations(
             cfg, paths, variants=variants, models_by_variant=models_by_variant,
             folds_filter=folds, seeds_filter=seeds, dry_run=True,
@@ -71,10 +75,6 @@ def main(argv: list[str] | None = None) -> int:
     info = init_distributed_cli(cfg)
     if non_main_exit(info):
         return 0
-    from omegaconf import OmegaConf
-
-    cfg_paths = OmegaConf.create(as_dict(cfg))
-    OmegaConf.update(cfg_paths, "paths.run_name", "ablations", force_add=True)
     paths = resolve_paths(cfg_paths)
     wb = start_wandb(cfg, paths, info, job_type="run_ablations")
     try:
