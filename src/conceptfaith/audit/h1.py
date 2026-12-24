@@ -78,9 +78,11 @@ def _paired_delta_boot(df_a: pd.DataFrame, df_b: pd.DataFrame, classes: list[str
     assert list(k_a) == list(k_b), "models must be aligned by well"
     uc, ma = _treated_confusion(df_a, classes, dmso_index)
     _, mb = _treated_confusion(df_b, classes, dmso_index)
-    fa = _macro_f1_from_cm(ma, eval_labels)
-    fb = _macro_f1_from_cm(mb, eval_labels)
-    point_a, point_b = float(fa.mean()), float(fb.mean())
+    # Point estimates must use the same statistic as the bootstrap: macro-F1 over the
+    # *pooled* confusion matrix. (Averaging per-compound macro-F1 uses a ~1/12 scale
+    # because each compound covers a single MoA class; recorded 2026-12-24.)
+    point_a = float(_macro_f1_from_cm(ma.sum(axis=0), eval_labels))
+    point_b = float(_macro_f1_from_cm(mb.sum(axis=0), eval_labels))
     rng = np.random.default_rng(seed)
     picks = rng.integers(0, len(uc), size=(n_boot, len(uc)))
     cm_a = ma[picks].sum(axis=1)
