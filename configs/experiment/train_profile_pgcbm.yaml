@@ -1,0 +1,13 @@
+# @package _global_
+defaults:
+  - /base: default
+  - /data: profile
+  - /model: pgcbm
+  - /split: primary
+  - /train: profile
+  - /preprocess: default
+  - /wandb: disabled
+  - _self_
+paths:
+  run_name: pgcbm_primary
+models: [PG-CBM]

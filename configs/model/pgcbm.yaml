@@ -1,0 +1,9 @@
+name: PG-CBM
+kind: pgcbm
+hidden: 128
+# Perturbation-grounded concept bottleneck (protocol v2.0, experiments/protocol_v2_method_prep.md)
+lambda_ld: 1.0            # concept-residual label-dependence penalty weight
+lambda_supcon: 1.0        # cross-compound MoA supervised-contrastive weight
+supcon_temp: 0.1          # SupCon temperature (tau)
+ld_surrogate: class_mean  # class_mean (pre-registered primary) | hsic (ablation)
+shuffle_supcon_labels: false  # ablation control: permute SC labels per epoch (never in primary)

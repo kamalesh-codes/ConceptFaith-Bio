@@ -103,7 +103,7 @@ def delta_leak_by_seed(run_dir: str | Path, classes: list[str], dmso_index: int 
                       n_boot: int = 10000, boot_seed: int = 20261221) -> dict:
     run_dir = Path(run_dir)
     frames: dict[str, pd.DataFrame] = {}
-    for name in ("BB-LR", "BB-MLP", "CO-TRUE", "vCBM", "mCBM", "IB-CBM"):
+    for name in ("BB-LR", "BB-MLP", "CO-TRUE", "vCBM", "mCBM", "IB-CBM", "PG-CBM"):
         p = run_dir / f"{name}_oof_probs.csv"
         if p.exists():
             d = pd.read_csv(p)
@@ -117,7 +117,7 @@ def delta_leak_by_seed(run_dir: str | Path, classes: list[str], dmso_index: int 
     co_true = frames["CO-TRUE"]
     co_seed0 = co_true[co_true["seed"] == 0].reset_index(drop=True)
     anchors = [("vCBM", "Delta_leak_vCBM_vs_CO-TRUE"), ("mCBM", "Delta_leak_mCBM_vs_CO-TRUE"),
-               ("IB-CBM", "Delta_leak_IB-CBM_vs_CO-TRUE")]
+               ("IB-CBM", "Delta_leak_IB-CBM_vs_CO-TRUE"), ("PG-CBM", "Delta_leak_PG-CBM_vs_CO-TRUE")]
     for model, label in anchors:
         if model not in frames:
             continue
@@ -168,18 +168,35 @@ def delta_leak_by_seed(run_dir: str | Path, classes: list[str], dmso_index: int 
 # Part 2: residual probe with early-stopped multi-seed inner encoders
 # --------------------------------------------------------------------------- #
 def _model_kind(model_name: str) -> str:
-    return {"vCBM": "vcbm", "mCBM": "mcbm", "IB-CBM": "ibcbm"}[model_name]
+    return {"vCBM": "vcbm", "mCBM": "mcbm", "IB-CBM": "ibcbm", "PG-CBM": "pgcbm"}[model_name]
+
+
+def _pgcbm_loss_cfg(acfg: dict) -> dict:
+    """PG-CBM loss weights used when training its inner residual-probe encoders.
+
+    Defaults match ``configs/model/pgcbm.yaml``; override under ``audit.h1.pgcbm`` when
+    auditing an ablation variant (recorded in the probe output's ``config`` block).
+    """
+    pg = dict(acfg.get("pgcbm") or {})
+    return {
+        "lambda_ld": float(pg.get("lambda_ld", 1.0)),
+        "lambda_supcon": float(pg.get("lambda_supcon", 1.0)),
+        "supcon_temp": float(pg.get("supcon_temp", 0.1)),
+        "ld_surrogate": str(pg.get("ld_surrogate", "class_mean")),
+        "shuffle_supcon_labels": bool(pg.get("shuffle_supcon_labels", False)),
+    }
 
 
 def _train_inner_encoder(model_name: str, X_fit: np.ndarray, y_fit: np.ndarray, C_fit: np.ndarray,
                          X_es: np.ndarray, y_es: np.ndarray, C_es: np.ndarray,
                          n_classes: int, n_concepts: int, cfg: dict, seed: int,
-                         device: torch.device) -> tuple[Any, Any, dict]:
+                         device: torch.device, compound_fit: np.ndarray | None = None) -> tuple[Any, Any, dict]:
     hidden = int(cfg.get("hidden", 128))
     kind = _model_kind(model_name)
-    mode = {"vcbm": "vcbm", "mcbm": "encoder", "ibcbm": "ibcbm"}[kind]
+    mode = {"vcbm": "vcbm", "mcbm": "encoder", "ibcbm": "ibcbm", "pgcbm": "pgcbm"}[kind]
     metric = "mse" if mode == "encoder" else "macro_f1"
     cw = None if mode == "encoder" else class_weights(y_fit, n_classes)
+    pg = _pgcbm_loss_cfg(cfg) if kind == "pgcbm" else {}
     settings = TrainSettings(
         mode=mode,
         max_epochs=int(cfg.get("max_epochs", 200)),
@@ -193,12 +210,20 @@ def _train_inner_encoder(model_name: str, X_fit: np.ndarray, y_fit: np.ndarray, 
         amp=bool(cfg.get("amp", True)),
         dmso_index=len(CLASSES12),
         eval_labels=list(range(len(CLASSES12))),
+        lambda_ld=float(pg.get("lambda_ld", 0.0)),
+        lambda_supcon=float(pg.get("lambda_supcon", 0.0)),
+        supcon_temp=float(pg.get("supcon_temp", 0.1)),
+        ld_surrogate=str(pg.get("ld_surrogate", "class_mean")),
+        shuffle_supcon_labels=bool(pg.get("shuffle_supcon_labels", False)),
     )
     if kind == "ibcbm":
         model = IBConceptBottleneck(X_fit.shape[1], n_concepts, n_classes, hidden=hidden)
     else:
         model = CBMEncoder(X_fit.shape[1], n_concepts, n_classes, hidden=hidden)
-    res = train_net(model, X_fit, y_fit, C_fit, X_es, y_es, C_es, settings, seed, device, DistInfo())
+    res = train_net(
+        model, X_fit, y_fit, C_fit, X_es, y_es, C_es, settings, seed, device, DistInfo(),
+        compound_train=(compound_fit if kind == "pgcbm" else None),
+    )
     return model, res, {"best_epoch": int(res.best_epoch), "best_metric": float(res.best_metric)}
 
 
@@ -314,7 +339,7 @@ def run_residual_probe(cfg: Any, paths: Paths, table: ProfileTable, folds: list[
     y = table.y
 
     results: dict[str, Any] = {"config": {**acfg, "models": models, "inner_folds": inner_folds, "seeds": seeds,
-                                          "n_perm": n_perm},
+                                          "n_perm": n_perm, "pgcbm_loss": _pgcbm_loss_cfg(acfg)},
                                "models": {}}
     for model_name in models:
         # Use only seeds for which outer OOF concepts and checkpoints exist.
@@ -378,6 +403,7 @@ def run_residual_probe(cfg: Any, paths: Paths, table: ProfileTable, folds: list[
                             pp_x.transform(X[fit_mask]), y[fit_mask], pp_c.transform(C[fit_mask]),
                             pp_x.transform(X[es_mask]), y[es_mask], pp_c.transform(C[es_mask]),
                             table.n_classes, table.n_concepts, acfg, s, device,
+                            compound_fit=df.iloc[fit_mask]["compound"].astype(str).to_numpy(),
                         )
                         model.eval()
                         with torch.no_grad():

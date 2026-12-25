@@ -32,6 +32,7 @@ CONFIGS = [
     "experiment/train_profile_random",
     "experiment/train_profile_plate",
     "experiment/train_profile_loco",
+    "experiment/train_profile_pgcbm",
     "experiment/train_bbcnn_primary",
     "experiment/train_bbcnn_random",
     "experiment/train_bbcnn_plate",

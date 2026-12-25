@@ -129,7 +129,9 @@ class ProfileRunner:
         return seeds
 
     def _settings(self, mode: str, metric: str, beta: float = 0.0, max_epochs: int | None = None,
-                  patience: int | None = None) -> TrainSettings:
+                  patience: int | None = None, lambda_ld: float = 0.0, lambda_supcon: float = 0.0,
+                  supcon_temp: float = 0.1, ld_surrogate: str = "class_mean",
+                  shuffle_supcon_labels: bool = False) -> TrainSettings:
         cw = None
         if self.class_weight_enabled:
             cw = class_weights(self.table.y, self.table.n_classes)
@@ -149,6 +151,11 @@ class ProfileRunner:
             eval_labels=list(range(self.table.n_classes - 1)) if self.table.dmso_index is not None else list(range(self.table.n_classes)),
             deterministic=bool(self.cfg.get("deterministic", True)),
             num_threads=self.train_cfg.get("num_threads", 4),
+            lambda_ld=float(lambda_ld),
+            lambda_supcon=float(lambda_supcon),
+            supcon_temp=float(supcon_temp),
+            ld_surrogate=str(ld_surrogate),
+            shuffle_supcon_labels=bool(shuffle_supcon_labels),
         )
 
     def _log_fn(self, model_name: str, fold: int, seed: int):
@@ -259,6 +266,11 @@ class ProfileRunner:
             return self._fit_mcbm(model_cfg, fold, seed, key, Xtr_raw, Xte_raw, Ctr_raw, Cte_raw, ytr, yte, inner, cw)
         if kind == "ibcbm":
             return self._fit_ibcbm(model_cfg, fold, seed, key, Xtr_raw, Xte_raw, Ctr_raw, Cte_raw, ytr, yte, inner)
+        if kind == "pgcbm":
+            comp_tr = tr_df["compound"].astype(str).to_numpy()
+            return self._fit_pgcbm(
+                model_cfg, fold, seed, key, Xtr_raw, Xte_raw, Ctr_raw, Cte_raw, ytr, yte, inner, comp_tr
+            )
         raise ValueError(f"unsupported model kind: {kind!r}")
 
     # ------------------------------------------------------------------ BB-LR
@@ -400,6 +412,67 @@ class ProfileRunner:
         )
         meta = {"fold": fold.fold_id, "seed": seed, "best_epoch": int(best_epoch),
                 "inner_val_metric": float(res.best_metric), "n_train": int(len(ytr)), "n_test": int(len(yte))}
+        return self._cbm_part(key, fold, seed, probs, c_hat, c_hat_train, Cte_raw, pp_c, coef, intercept, meta)
+
+    # ------------------------------------------------------------------ PG-CBM
+    def _pgcbm_settings(self, model_cfg: dict) -> TrainSettings:
+        return self._settings(
+            "pgcbm", "ce",
+            lambda_ld=float(model_cfg.get("lambda_ld", 1.0)),
+            lambda_supcon=float(model_cfg.get("lambda_supcon", 1.0)),
+            supcon_temp=float(model_cfg.get("supcon_temp", 0.1)),
+            ld_surrogate=str(model_cfg.get("ld_surrogate", "class_mean")),
+            shuffle_supcon_labels=bool(model_cfg.get("shuffle_supcon_labels", False)),
+        )
+
+    def _fit_pgcbm(self, model_cfg, fold, seed, key, Xtr_raw, Xte_raw, Ctr_raw, Cte_raw, ytr, yte, inner,
+                   comp_tr) -> FoldPart:
+        """Perturbation-grounded CBM (protocol v2.0): vCBM fit + LD penalty + cross-compound SupCon.
+
+        Early stopping / refit scheme, preprocessing, class weights and head are identical to
+        ``_fit_vcbm``; the two extra terms are active only in the training loss.
+        """
+        trn, val = self._inner_split(inner)
+        pp_x_in = fit_standardizer(Xtr_raw[trn], **self.prep)
+        pp_c_in = fit_standardizer(Ctr_raw[trn], **self.prep)
+        hidden = int(model_cfg.get("hidden", 128))
+        settings = self._pgcbm_settings(model_cfg)
+        model_inner = CBMEncoder(Xtr_raw.shape[1], self.table.n_concepts, self.table.n_classes, hidden=hidden)
+        res = train_net(
+            model_inner, pp_x_in.transform(Xtr_raw[trn]), ytr[trn], pp_c_in.transform(Ctr_raw[trn]),
+            pp_x_in.transform(Xtr_raw[val]), ytr[val], pp_c_in.transform(Ctr_raw[val]),
+            settings, seed, self.device, self.loop_info, log_fn=self._log_fn("PG-CBM", fold.fold_id, seed),
+            compound_train=comp_tr[trn],
+        )
+        best_epoch = max(1, res.best_epoch)
+        pp_x = fit_standardizer(Xtr_raw, **self.prep)
+        pp_c = fit_standardizer(Ctr_raw, **self.prep)
+        Xtr, Xte = pp_x.transform(Xtr_raw), pp_x.transform(Xte_raw)
+        ctr = pp_c.transform(Ctr_raw)
+        model = CBMEncoder(Xtr_raw.shape[1], self.table.n_concepts, self.table.n_classes, hidden=hidden)
+        train_fixed(model, Xtr, ytr, ctr, settings, seed, self.device, best_epoch, self.loop_info,
+                    compound_train=comp_tr)
+        probs, c_hat = predict_probs(model, Xte, "pgcbm", self.device)
+        _, c_hat_train = predict_probs(model, Xtr, "pgcbm", self.device)
+        coef = _net(model).head.weight.detach().cpu().numpy().astype(np.float64)
+        intercept = _net(model).head.bias.detach().cpu().numpy().astype(np.float64)
+        self._save_torch(
+            {"model": "PG-CBM", "state_dict": _net(model).state_dict(), "pp_x": pp_x.to_dict(),
+             "pp_c": pp_c.to_dict(), "head_coef": coef, "head_int": intercept,
+             "classes13": self.table.classes, "concepts": self.table.concept_cols,
+             "lambda_ld": settings.lambda_ld, "lambda_supcon": settings.lambda_supcon,
+             "supcon_temp": settings.supcon_temp, "ld_surrogate": settings.ld_surrogate,
+             "shuffle_supcon_labels": settings.shuffle_supcon_labels,
+             "in_dim": int(Xtr_raw.shape[1]), "n_concepts": self.table.n_concepts,
+             "n_classes": self.table.n_classes},
+            self.run_dir / "checkpoints" / "PG-CBM" / f"{key}.pt",
+        )
+        meta = {"fold": fold.fold_id, "seed": seed, "best_epoch": int(best_epoch),
+                "inner_val_metric": float(res.best_metric),
+                "lambda_ld": settings.lambda_ld, "lambda_supcon": settings.lambda_supcon,
+                "supcon_temp": settings.supcon_temp, "ld_surrogate": settings.ld_surrogate,
+                "shuffle_supcon_labels": settings.shuffle_supcon_labels,
+                "n_train": int(len(ytr)), "n_test": int(len(yte))}
         return self._cbm_part(key, fold, seed, probs, c_hat, c_hat_train, Cte_raw, pp_c, coef, intercept, meta)
 
     # ------------------------------------------------------------------ mCBM

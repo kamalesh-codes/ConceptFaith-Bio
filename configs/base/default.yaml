@@ -37,6 +37,13 @@ audit:
     seeds: [0, 1, 2]
     early_stop_holdout_fraction: 0.25
     n_perm: 1000
+    # loss weights used when training PG-CBM inner residual-probe encoders
+    pgcbm:
+      lambda_ld: 1.0
+      lambda_supcon: 1.0
+      supcon_temp: 0.1
+      ld_surrogate: class_mean
+      shuffle_supcon_labels: false
 
 ablations:
   variants: all

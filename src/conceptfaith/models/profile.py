@@ -95,7 +95,7 @@ class ConceptMLP(nn.Module):
         return self.net(x)
 
 
-PROFILE_MODELS = {"BB-MLP", "CO-TRUE", "vCBM", "mCBM", "IB-CBM", "BB-LR"}
+PROFILE_MODELS = {"BB-MLP", "CO-TRUE", "vCBM", "mCBM", "IB-CBM", "BB-LR", "PG-CBM"}
 
 
 def build_profile_model(kind: str, in_dim: int, n_concepts: int, n_classes: int, cfg: dict | None = None):
@@ -103,7 +103,9 @@ def build_profile_model(kind: str, in_dim: int, n_concepts: int, n_classes: int,
     kind_l = kind.lower()
     if kind_l in ("bb_mlp", "bb-mlp", "mlp"):
         return MLPBB(in_dim, n_classes, hidden=tuple(cfg.get("hidden", (256, 128))), dropout=float(cfg.get("dropout", 0.2)))
-    if kind_l in ("vcbm", "mcbm", "cbm"):
+    if kind_l in ("vcbm", "mcbm", "cbm", "pgcbm"):
+        # PG-CBM uses the identical encoder + linear head; the two extra training
+        # terms live in the loss (training/loop.py).
         return CBMEncoder(in_dim, n_concepts, n_classes, hidden=int(cfg.get("hidden", 128)))
     if kind_l in ("ibcbm", "ib-cbm", "ib"):
         return IBConceptBottleneck(in_dim, n_concepts, n_classes, hidden=int(cfg.get("hidden", 128)))

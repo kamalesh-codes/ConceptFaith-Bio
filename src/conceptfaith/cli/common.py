@@ -20,10 +20,11 @@ MODEL_CONFIG_FILES = {
     "vCBM": "vcbm",
     "mCBM": "mcbm",
     "IB-CBM": "ibcbm",
+    "PG-CBM": "pgcbm",
     "BB-CNN": "bbcnn",
 }
 
-PROFILE_MODELS = ["BB-LR", "BB-MLP", "CO-TRUE", "vCBM", "mCBM", "IB-CBM"]
+PROFILE_MODELS = ["BB-LR", "BB-MLP", "CO-TRUE", "vCBM", "mCBM", "IB-CBM", "PG-CBM"]
 
 
 def add_common_args(parser: argparse.ArgumentParser, default_config: str) -> None:
