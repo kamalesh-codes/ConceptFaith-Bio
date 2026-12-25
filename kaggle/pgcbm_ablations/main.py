@@ -60,14 +60,15 @@ def sh(cmd: list[str], cwd: Path | None = None, log_path: Path | None = None) ->
 
 def find_inputs() -> Path:
     base = Path("/kaggle/input")
-    for pat in ("*/audit_inputs", "audit_inputs"):
-        cands = sorted(base.glob(pat))
-        if cands:
-            return cands[0]
+    # Kaggle script-kernel datasets mount under
+    # /kaggle/input/datasets/<owner>/<slug>/...; be layout-agnostic.
+    cands = sorted(p for p in base.rglob("audit_inputs") if p.is_dir())
+    if cands:
+        return cands[0]
     zips = sorted(base.rglob("audit_inputs.zip"))
     if zips:
         import zipfile as _zip
-        dst = WORK / "audit_inputs_unzipped"
+        dst = Path("/tmp/opencode") / "audit_inputs_unzipped"
         if not (dst / "audit_inputs").is_dir():
             dst.mkdir(parents=True, exist_ok=True)
             with _zip.ZipFile(zips[0]) as zf:
