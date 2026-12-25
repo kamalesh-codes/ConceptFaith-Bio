@@ -5,10 +5,14 @@
   "language": "python",
   "kernel_type": "script",
   "is_private": true,
-  "enable_gpu": false,
+  "enable_gpu": true,
   "enable_internet": true,
-  "dataset_sources": ["kamaleshcodes/conceptfaith-bio-oof-concepts"],
+  "dataset_sources": [
+    "kamaleshcodes/conceptfaith-bio-oof-concepts"
+  ],
   "kernel_sources": [],
   "competition_sources": [],
-  "keywords": ["biology"]
+  "keywords": [
+    "biology"
+  ]
 }

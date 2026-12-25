@@ -1,4 +1,4 @@
-"""ConceptFaith-Bio — PG-CBM outer training (primary + pre-registered ablations) on Kaggle CPU.
+"""ConceptFaith-Bio — PG-CBM outer training (primary + pre-registered ablations) on Kaggle GPU (T4 x2).
 
 Protocol v2.0 (``experiments/protocol_v2_method_prep.md`` §5 ablation matrix). Weights were
 selected on inner folds only by the completed pilot (``pgcbm_pilot.json``):
