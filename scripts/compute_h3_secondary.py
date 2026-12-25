@@ -11,7 +11,9 @@ Run with /home/iris/.pyenv/shims/python3.
 """
 from __future__ import annotations
 
+import argparse
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -27,15 +29,18 @@ from compute_faithfulness_metrics import (
     predict_from,
 )
 
-OUT = Path("/home/iris/paper/experiments/metrics/primary")
+ROOT = Path(os.environ.get("CONCEPTFAITH_ROOT", Path(__file__).resolve().parents[1]))
+OUT = ROOT / "experiments/metrics/primary"
 
 
-def main():
+def main(models=None, out_dir=None):
+    out = Path(out_dir) if out_dir else OUT
+    out.mkdir(parents=True, exist_ok=True)
     links = load_links()
     dir_links = links[links["type"] == "directional"].reset_index(drop=True)
     rows = []
     summaries = {}
-    for m in ["CO-TRUE", "vCBM", "mCBM"]:
+    for m in (models or ["CO-TRUE", "vCBM", "mCBM"]):
         bundle = load_model_bundle("primary", m, links)
         z = bundle["z"]
         probs_intact, pred13 = predict_from(bundle, z, bundle["classes13"])
@@ -52,8 +57,8 @@ def main():
         print("attribution", m, "conc=", round(summary["concordance_oriented_auc_gt_0.5"], 3),
               "mean_or=", round(summary["mean_oriented_auc"], 3),
               "perm p=", round(summary["permutation_null_mean_oriented"]["p_perm_ge_observed"], 4))
-    pd.concat(rows, ignore_index=True).to_csv(OUT / "h3_attribution_concordance.csv", index=False)
-    save_json(summaries, OUT / "h3_attribution_concordance_summary.json")
+    pd.concat(rows, ignore_index=True).to_csv(out / "h3_attribution_concordance.csv", index=False)
+    save_json(summaries, out / "h3_attribution_concordance_summary.json")
 
     # True-concept vs DMSO secondary links (all 632 wells; DMSO reference only)
     df, _, _ = load_table()
@@ -74,7 +79,7 @@ def main():
         dlinks.append({"concept": l["concept"], "moa": l["moa"], "direction": l["direction"],
                        "auc_oriented_other_alltreated": float(ori), "auc_oriented_vs_dmso": float(ori_d)})
     ddf = pd.DataFrame(dlinks)
-    ddf.to_csv(OUT / "h3_true_concept_vs_dmso.csv", index=False)
+    ddf.to_csv(out / "h3_true_concept_vs_dmso.csv", index=False)
     summary_d = {
         "n_links": int(len(ddf)),
         "vs_other_alltreated": {"concordance": float((ddf["auc_oriented_other_alltreated"] > 0.5).mean()),
@@ -83,9 +88,13 @@ def main():
                      "mean_oriented_auc": float(ddf["auc_oriented_vs_dmso"].mean())},
         "note": "True concepts, all 632 wells; matches Day-3 sanity check. DMSO is training-only for model endpoints; model-vs-DMSO secondary not computed.",
     }
-    save_json(summary_d, OUT / "h3_true_concept_vs_dmso_summary.json")
+    save_json(summary_d, out / "h3_true_concept_vs_dmso_summary.json")
     print(json.dumps(summary_d, indent=2))
 
 
 if __name__ == "__main__":
-    main()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--models", default="CO-TRUE,vCBM,mCBM,PG-CBM")
+    ap.add_argument("--out-dir", default=None)
+    args = ap.parse_args()
+    main([m.strip() for m in args.models.split(",") if m.strip()], args.out_dir)

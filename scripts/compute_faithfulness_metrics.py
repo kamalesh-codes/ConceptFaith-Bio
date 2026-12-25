@@ -10,14 +10,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from scipy.stats import rankdata
 
-ROOT = Path("/home/iris/paper")
+ROOT = Path(os.environ.get("CONCEPTFAITH_ROOT", Path(__file__).resolve().parents[1]))
 RUNS = ROOT / "experiments/runs"
+PGCBM_RUNS = ROOT / "experiments/pgcbm_runs"
 METRICS = ROOT / "experiments/metrics"
 CONCEPTS = [
     "nuclear_area",
@@ -181,15 +183,21 @@ def logits_from(z, W_row, b_row):
     return np.einsum("nc,nkc->nk", z, W_row) + b_row
 
 
-def load_model_bundle(mode, model_name, links):
-    run_dir = RUNS / mode
+def _run_dir(mode, model_name):
+    return PGCBM_RUNS / mode if model_name == "PG-CBM" else RUNS / mode
+
+
+def load_model_bundle(mode, model_name, links, run_dir=None):
+    if run_dir is None:
+        run_dir = _run_dir(mode, model_name)
+    run_dir = Path(run_dir)
     probs = pd.read_csv(run_dir / f"{model_name}_oof_probs.csv")
     probs = probs[probs["seed"] == 0].reset_index(drop=True)
     # drop probability columns from copy? keep
     if model_name == "CO-TRUE":
         cdf = pd.read_csv(run_dir / "CO-TRUE_oof_concepts.csv")
         head_json = json.load(open(run_dir / "CO-TRUE_head_weights.json"))
-    elif model_name in ("vCBM", "mCBM"):
+    elif model_name in ("vCBM", "mCBM", "PG-CBM"):
         cdf = pd.read_csv(run_dir / f"{model_name}_oof_concepts.csv")
         cdf = cdf[cdf["seed"] == 0].reset_index(drop=True)
         head_json = json.load(open(run_dir / f"{model_name}_head_weights.json"))
@@ -240,8 +248,8 @@ def restrict_treated(pred, classes13):
 
 def h1_metrics(mode, out_dir):
     probs_by_model = {}
-    for m in ["BB-LR", "BB-MLP", "CO-TRUE", "vCBM", "mCBM"]:
-        p = RUNS / mode / f"{m}_oof_probs.csv"
+    for m in ["BB-LR", "BB-MLP", "CO-TRUE", "vCBM", "mCBM", "PG-CBM"]:
+        p = _run_dir(mode, m) / f"{m}_oof_probs.csv"
         if p.exists():
             d = pd.read_csv(p)
             d = d[(d["seed"] == 0) & (d["moa"] != DMSO)].reset_index(drop=True)
@@ -265,14 +273,15 @@ def h1_metrics(mode, out_dir):
     for a, b, label in [("BB-LR", "CO-TRUE", "G_suff_BB-LR_vs_CO-TRUE"),
                         ("BB-MLP", "CO-TRUE", "G_suff_BB-MLP_vs_CO-TRUE"),
                         ("vCBM", "CO-TRUE", "Delta_leak_vCBM_vs_CO-TRUE"),
-                        ("mCBM", "CO-TRUE", "Delta_leak_mCBM_vs_CO-TRUE")]:
+                        ("mCBM", "CO-TRUE", "Delta_leak_mCBM_vs_CO-TRUE"),
+                        ("PG-CBM", "CO-TRUE", "Delta_leak_PG-CBM_vs_CO-TRUE")]:
         if a in pred and b in pred:
             pb = paired_bootstrap_diffs({a: pred[a], b: pred[b]}, 13, eval_labels12)
             pairs[label] = pb
     res["gaps"] = pairs
     # concept prediction quality for vCBM/mCBM seed 0 pooled OOF
     qrows = []
-    for m in ["vCBM", "mCBM"]:
+    for m in ["vCBM", "mCBM", "PG-CBM"]:
         bundle = load_model_bundle(mode, m, None)
         if bundle is None:
             continue
@@ -302,11 +311,11 @@ def attribute_matrix(z, W_row, y_pred):
     return a
 
 
-def h2_metrics(mode, out_dir):
+def h2_metrics(mode, out_dir, models=None):
     all_rows = []
     single_rows = []
     details = {}
-    for m in ["CO-TRUE", "vCBM", "mCBM"]:
+    for m in (models or ["CO-TRUE", "vCBM", "mCBM"]):
         bundle = load_model_bundle(mode, m, None)
         if bundle is None:
             continue
@@ -536,11 +545,11 @@ def link_metrics(z, cdf, links, n_boot=2000, n_perm=1000, seed=BOOT_SEED):
     return link_df, res
 
 
-def h3_metrics(mode, out_dir, links):
+def h3_metrics(mode, out_dir, links, models=None):
     rows = []
     summaries = {}
     cdf_base = None
-    for m in ["CO-TRUE", "vCBM", "mCBM"]:
+    for m in (models or ["CO-TRUE", "vCBM", "mCBM"]):
         bundle = load_model_bundle(mode, m, links)
         if bundle is None:
             continue
@@ -598,11 +607,11 @@ def h3_metrics(mode, out_dir, links):
     return summaries
 
 
-def h4_metrics(mode, out_dir, links, n_boot=5000, n_perm=1000):
+def h4_metrics(mode, out_dir, links, n_boot=5000, n_perm=1000, models=None):
     dir_links = links[links["type"] == "directional"].reset_index(drop=True)
     classes13_ref = None
     results = {"clamping": {}, "donor_swap": {}}
-    for m in ["CO-TRUE", "vCBM", "mCBM"]:
+    for m in (models or ["CO-TRUE", "vCBM", "mCBM"]):
         bundle = load_model_bundle(mode, m, links)
         if bundle is None:
             continue
@@ -768,9 +777,12 @@ def main():
     ap.add_argument("--mode", default="primary", choices=["primary", "random", "plate"])
     ap.add_argument("--skip-h12", action="store_true")
     ap.add_argument("--only", default="", help="comma list: h1,h2,h3,h4")
+    ap.add_argument("--models", default="CO-TRUE,vCBM,mCBM", help="models for h2-h4")
+    ap.add_argument("--out-dir", default=None)
     args = ap.parse_args()
-    out_dir = METRICS / args.mode
+    out_dir = Path(args.out_dir) if args.out_dir else (METRICS / args.mode)
     out_dir.mkdir(parents=True, exist_ok=True)
+    models = [m.strip() for m in args.models.split(",") if m.strip()]
     links = load_links()
     parts = [p.strip() for p in args.only.split(",") if p.strip()] or ["h1", "h2", "h3", "h4"]
     if args.skip_h12:
@@ -782,7 +794,7 @@ def main():
         for k, v in h1["gaps"].items():
             print(" ", k, v["point"], {kk: (round(vv["ci_low"], 3), round(vv["ci_high"], 3)) for kk, vv in v["bootstrap"].items()}, v["pairwise_diff"])
     if "h2" in parts:
-        h2, single = h2_metrics(args.mode, out_dir)
+        h2, single = h2_metrics(args.mode, out_dir, models=models)
         print("H2 rows:", len(h2))
         for r in h2:
             if r["model"] == "vCBM":
@@ -790,7 +802,7 @@ def main():
                     r["nec_drop_topk"], r["nec_drop_randomk_mean"], r["nec_drop_diff_ci_low"], r["nec_drop_diff_ci_high"],
                     r["macro_f1_suff_topk"], r["macro_f1_suff_randomk_mean"]))
     if "h3" in parts:
-        h3 = h3_metrics(args.mode, out_dir, links)
+        h3 = h3_metrics(args.mode, out_dir, links, models=models)
         for k, v in h3.items():
             if isinstance(v, dict) and "concordance_oriented_auc_gt_0.5" in v:
                 print("H3", k, "conc=", round(v["concordance_oriented_auc_gt_0.5"], 3),
@@ -798,7 +810,7 @@ def main():
                       "boot_ci=", (round(v["bootstrap_mean_oriented"]["ci_low"], 3), round(v["bootstrap_mean_oriented"]["ci_high"], 3)),
                       "perm p=", round(v["permutation_null_mean_oriented"]["p_perm_ge_observed"], 4))
     if "h4" in parts:
-        h4 = h4_metrics(args.mode, out_dir, links)
+        h4 = h4_metrics(args.mode, out_dir, links, models=models)
         for m, v in h4["clamping"].items():
             print("H4 clamp", m, "mean_or=", round(v["mean_oriented_delta_p"], 5), "conc=", round(v["sign_concordance"], 3), "perm p=", round(v["p_perm_ge_observed"], 4))
         for m, v in h4["donor_swap"].items():

@@ -9,7 +9,9 @@ Run with /home/iris/.pyenv/shims/python3.
 """
 from __future__ import annotations
 
+import argparse
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -17,15 +19,16 @@ import pandas as pd
 
 from compute_faithfulness_metrics import macro_f1_counts
 
-ROOT = Path("/home/iris/paper")
+ROOT = Path(os.environ.get("CONCEPTFAITH_ROOT", Path(__file__).resolve().parents[1]))
 RUNS = ROOT / "experiments/runs"
+PGCBM_RUNS = ROOT / "experiments/pgcbm_runs"
 MET = ROOT / "experiments/metrics"
 N_BOOT = 10000
 SEED = 20261221
 
 
 def load_pred(mode, model):
-    p = RUNS / mode / f"{model}_oof_probs.csv"
+    p = (PGCBM_RUNS if model == "PG-CBM" else RUNS) / mode / f"{model}_oof_probs.csv"
     if not p.exists():
         return None
     d = pd.read_csv(p)
@@ -82,9 +85,11 @@ def paired_diff(df_a, df_b, pred_col="p12", n_classes=13, eval_labels=None, seed
     return out
 
 
-def main():
-    models = ["BB-LR", "BB-MLP", "CO-TRUE", "vCBM", "mCBM"]
-    summary = {"description": "H5 split-regime comparisons using seed 0 pooled OOF macro-F1 (12 MoA classes on treated wells); paired compound-cluster bootstrap 10,000 resamples; positive diff random-primary indicates data-leakage inflation.", "random_minus_primary": {}, "plate_minus_primary_treated12": {}, "leak_gap_vCBM_minus_CO_TRUE": {}}
+def main(models=None, out_dir=None):
+    models = models or ["BB-LR", "BB-MLP", "CO-TRUE", "vCBM", "mCBM", "PG-CBM"]
+    out = Path(out_dir) if out_dir else MET
+    out.mkdir(parents=True, exist_ok=True)
+    summary = {"description": "H5 split-regime comparisons using seed 0 pooled OOF macro-F1 (12 MoA classes on treated wells); paired compound-cluster bootstrap 10,000 resamples; positive diff random-primary indicates data-leakage inflation.", "random_minus_primary": {}, "plate_minus_primary_treated12": {}, "leak_gap_vCBM_minus_CO_TRUE": {}, "leak_gap_PG-CBM_minus_CO_TRUE": {}}
     for model in models:
         pr = load_pred("primary", model)
         ra = load_pred("random", model)
@@ -99,12 +104,14 @@ def main():
             print(f"plate-primary {model}: {res['a_macro_f1']:.3f} - {res['b_macro_f1']:.3f} = {res['diff_a_minus_b']:+.3f} CI {res['diff_ci']}")
     # concept leakage gap within each mode
     for mode in ["primary", "random", "plate"]:
-        v = load_pred(mode, "vCBM"); c = load_pred(mode, "CO-TRUE")
-        if v is not None and c is not None:
-            res = paired_diff(v, c)
-            summary["leak_gap_vCBM_minus_CO_TRUE"][mode] = res
-            print(f"leak gap {mode}: vCBM-CO-TRUE = {res['diff_a_minus_b']:+.3f} CI {res['diff_ci']}")
-    with open(MET / "cross_mode_comparison.json", "w") as f:
+        c = load_pred(mode, "CO-TRUE")
+        for model, key in [("vCBM", "leak_gap_vCBM_minus_CO_TRUE"), ("PG-CBM", "leak_gap_PG-CBM_minus_CO_TRUE")]:
+            v = load_pred(mode, model)
+            if v is not None and c is not None:
+                res = paired_diff(v, c)
+                summary[key][mode] = res
+                print(f"leak gap {mode}: {model}-CO-TRUE = {res['diff_a_minus_b']:+.3f} CI {res['diff_ci']}")
+    with open(out / "cross_mode_comparison.json", "w") as f:
         json.dump(summary, f, indent=2, default=str)
     rows = []
     for section, d in summary.items():
@@ -114,8 +121,12 @@ def main():
             if isinstance(val, dict) and "diff_a_minus_b" in val:
                 rows.append({"section": section, "key": key, **{k: val[k] for k in ["a_macro_f1", "b_macro_f1", "diff_a_minus_b", "p_boot_two_sided", "n_common_wells"]},
                              "diff_ci_low": val["diff_ci"][0], "diff_ci_high": val["diff_ci"][1]})
-    pd.DataFrame(rows).to_csv(MET / "cross_mode_comparison.csv", index=False)
+    pd.DataFrame(rows).to_csv(out / "cross_mode_comparison.csv", index=False)
 
 
 if __name__ == "__main__":
-    main()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--models", default="BB-LR,BB-MLP,CO-TRUE,vCBM,mCBM,PG-CBM")
+    ap.add_argument("--out-dir", default=None)
+    args = ap.parse_args()
+    main([m.strip() for m in args.models.split(",") if m.strip()], args.out_dir)

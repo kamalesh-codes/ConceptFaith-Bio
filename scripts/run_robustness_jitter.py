@@ -11,18 +11,21 @@ Run with /home/iris/.pyenv/shims/python3.
 """
 from __future__ import annotations
 
+import argparse
 import json
+import os
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import torch
 
-from model_utils import CONCEPTS, DMSO, RUNS, apply_preprocess, load_table, save_json
+from model_utils import CONCEPTS, DMSO, ROOT, RUNS, apply_preprocess, load_table, save_json
 from run_profile_models import CBMEncoder, MLPBB
 from compute_faithfulness_metrics import auc_fast, load_links, macro_f1_counts
 
-OUT = Path("/home/iris/paper/experiments/metrics/primary")
+OUT = ROOT / "experiments/metrics/primary"
+PGCBM_RUNS = ROOT / "experiments/pgcbm_runs"
 N_DRAWS = 5
 
 
@@ -32,8 +35,10 @@ def softmax(x):
     return e / e.sum(axis=1, keepdims=True)
 
 
-def main():
-    OUT.mkdir(parents=True, exist_ok=True)
+def main(models=None, out_dir=None):
+    out = Path(out_dir) if out_dir else OUT
+    out.mkdir(parents=True, exist_ok=True)
+    models = models or ["BB-LR", "BB-MLP", "vCBM", "mCBM"]
     df, feature_cols, _ = load_table()
     feats_raw = np.asarray(df[feature_cols].to_numpy(dtype=np.float64))
     feats_raw[:, feature_cols.index("cell_density_feature")] = df["cell_density_feature"].to_numpy() if False else feats_raw[:, feature_cols.index("cell_density_feature")]
@@ -65,7 +70,11 @@ def main():
                 logits = model(torch.tensor(Xp, dtype=torch.float32)).numpy()
             return logits, None
         else:
-            payload = torch.load(RUNS / "primary/models" / f"{model_name}_fold{fold}_seed0.pt", map_location="cpu", weights_only=False)
+            if model_name == "PG-CBM":
+                ckpt_path = PGCBM_RUNS / "primary" / "checkpoints" / "PG-CBM" / f"fold{fold}_seed0.pt"
+            else:
+                ckpt_path = RUNS / "primary/models" / f"{model_name}_fold{fold}_seed0.pt"
+            payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
             Xp = apply_preprocess(X_raw, payload["pp_x"])
             model = CBMEncoder(payload["in_dim"], payload["n_concepts"], payload["n_classes"], hidden=128)
             model.load_state_dict(payload["state_dict"])
@@ -83,7 +92,7 @@ def main():
     # note the feature table's first 516 columns are mean profile features; extra is cell_density_feature at end
     rng = np.random.default_rng(20261221 + 555)
     robust = {"description": "Primary split test wells; multiplicative log-uniform [0.85,1.15] jitter applied independently to all DAPI/CorrDAPI, Tub/CorrTub, Actin/CorrActin raw intensity columns; 5 draws; saved training-fold preprocessing/models; seed 0.", "models": {}}
-    for model_name in ["BB-LR", "BB-MLP", "vCBM", "mCBM"]:
+    for model_name in models:
         # clean predictions
         clean_probs = {fold: None for fold in range(4)}
         test_masks = {}
@@ -113,7 +122,8 @@ def main():
         clean_mf1 = macro_f1_counts(pooled_y, np.argmax(proba12, axis=1), 13, list(range(12)))
         clean_acc = float((np.argmax(proba12, axis=1) == pooled_y).mean())
         # compare to OOF stored probs
-        oof_file = pd.read_csv(RUNS / "primary" / f"{model_name}_oof_probs.csv")
+        oof_path = (PGCBM_RUNS / "primary" if model_name == "PG-CBM" else RUNS / "primary") / f"{model_name}_oof_probs.csv"
+        oof_file = pd.read_csv(oof_path)
         oof_file = oof_file[oof_file["seed"] == 0]
         stored = oof_file[[f"p_{c}" for c in classes13]].to_numpy()
         max_diff = float(np.abs(stored - pooled_clean).max()) if stored.shape == pooled_clean.shape else None
@@ -142,7 +152,8 @@ def main():
             if c_hat_pool:
                 # link concordance using raw c_hat; fold-wise standardization for pooling
                 # load fold train mean/sd from OOF concepts file
-                oof_c = pd.read_csv(RUNS / "primary" / f"{model_name}_oof_concepts.csv")
+                cdf_path = (PGCBM_RUNS / "primary" if model_name == "PG-CBM" else RUNS / "primary") / f"{model_name}_oof_concepts.csv"
+                oof_c = pd.read_csv(cdf_path)
                 oof_c = oof_c[oof_c["seed"] == 0].reset_index(drop=True)
                 zhat_list = []
                 for fi, fold in enumerate(range(4)):
@@ -185,8 +196,12 @@ def main():
         robust["models"][model_name] = entry
         print(model_name, "clean mf1/acc=%.3f/%.3f jitter mf1=%.3f±%.3f acc=%.3f±%.3f maxdiff=%s" % (
             clean_mf1, clean_acc, mean_mf1, sd_mf1, mean_acc, sd_acc, str(max_diff)), flush=True)
-    save_json(robust, OUT / "h5_robustness_jitter.json")
+    save_json(robust, out / "h5_robustness_jitter.json")
 
 
 if __name__ == "__main__":
-    main()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--models", default="BB-LR,BB-MLP,vCBM,mCBM,PG-CBM")
+    ap.add_argument("--out-dir", default=None)
+    args = ap.parse_args()
+    main([m.strip() for m in args.models.split(",") if m.strip()], args.out_dir)
