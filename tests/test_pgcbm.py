@@ -225,7 +225,12 @@ class ProgressGatingTests(unittest.TestCase):
     def test_env_and_overrides(self):
         import os
 
-        self.assertFalse(progress_enabled())  # auto is off under unittest
+        saved = os.environ.pop("CONCEPTFAITH_PROGRESS", None)
+        try:
+            self.assertFalse(progress_enabled())  # auto is off under unittest (env unset)
+        finally:
+            if saved is not None:
+                os.environ["CONCEPTFAITH_PROGRESS"] = saved
         self.assertFalse(progress_enabled(False))
         self.assertTrue(progress_enabled(True))
         old = os.environ.get("CONCEPTFAITH_PROGRESS")
