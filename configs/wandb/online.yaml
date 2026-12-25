@@ -2,5 +2,6 @@ enabled: true
 mode: online
 project: null                  # env WANDB_PROJECT (falls back to conceptfaith-bio)
 entity: null                   # env WANDB_ENTITY
+group: null                    # env WANDB_RUN_GROUP (e.g. pgcbm-outer)
 tags: []
 log_artifacts: true

@@ -29,6 +29,7 @@ class WandbLogger:
             self.enabled = False
         self.project = str(cfg.get("project") or os.environ.get("WANDB_PROJECT") or "conceptfaith-bio")
         self.entity = cfg.get("entity") or os.environ.get("WANDB_ENTITY") or None
+        self.group = cfg.get("group") or os.environ.get("WANDB_RUN_GROUP") or None
         self.tags = list(cfg.get("tags") or [])
         self.log_artifacts = bool(cfg.get("log_artifacts", True))
         self.run_dir = Path(run_dir)
@@ -45,16 +46,31 @@ class WandbLogger:
         import wandb  # lazy
 
         self.run_dir.mkdir(parents=True, exist_ok=True)
-        self.run = wandb.init(
-            project=self.project,
-            entity=self.entity,
-            mode=self.mode,
-            dir=str(self.run_dir),
-            name=name,
-            config=self._config,
-            tags=self.tags,
-            job_type=self.job_type,
-        )
+        try:
+            self.run = wandb.init(
+                project=self.project,
+                entity=self.entity,
+                group=self.group,
+                mode=self.mode,
+                dir=str(self.run_dir),
+                name=name,
+                config=self._config,
+                tags=self.tags,
+                job_type=self.job_type,
+            )
+        except Exception as exc:  # monitoring only: never abort training on W&B failures
+            print(f"[wandb] init failed ({type(exc).__name__}: {exc}); logging disabled", flush=True)
+            self.enabled = False
+            self.run = None
+
+    def define_metric(self, name: str, step_metric: str | None = None) -> None:
+        """Declare a W&B metric (e.g. a custom x-axis) before logging."""
+        if not self.enabled or self.run is None:
+            return
+        try:
+            self.run.define_metric(name, step_metric=step_metric)
+        except Exception as exc:  # pragma: no cover - SDK/version issues only
+            print(f"[wandb] define_metric({name!r}) failed: {exc}")
 
     def log(self, metrics: dict[str, Any], step: int | None = None) -> None:
         if not self.enabled or self.run is None:

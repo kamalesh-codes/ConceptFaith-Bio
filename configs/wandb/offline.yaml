@@ -2,5 +2,6 @@ enabled: true
 mode: offline                  # writes local wandb files; WANDB_MODE env overrides
 project: null
 entity: null
+group: null
 tags: []
 log_artifacts: true

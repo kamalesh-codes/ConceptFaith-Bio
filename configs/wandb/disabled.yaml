@@ -2,5 +2,6 @@ enabled: false
 mode: disabled
 project: null
 entity: null
+group: null
 tags: []
 log_artifacts: false

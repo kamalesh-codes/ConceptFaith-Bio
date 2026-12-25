@@ -14,6 +14,7 @@ runs resume without recomputation.
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -32,7 +33,7 @@ from ..eval.metrics import macro_f1_from_probs
 from ..eval.oof import make_prob_row, write_head_weights, write_oof_concepts, write_oof_probs
 from ..models.profile import CBMEncoder, ConceptMLP, IBConceptBottleneck, MLPBB
 from ..training.checkpoint import CheckpointManager, PartStore, atomic_torch_save, atomic_write_json
-from ..training.loop import TrainSettings, predict_probs, train_fixed, train_net
+from ..training.loop import TrainSettings, make_progress, predict_probs, progress_enabled, train_fixed, train_net
 from ..training.lr import C_GRID, class_weights, coef_to_full, lr_fit_predict, select_C, select_C_from_arrays
 
 DETERMINISTIC_MODELS = {"BB-LR"}
@@ -163,10 +164,32 @@ class ProfileRunner:
             return None
 
         def _fn(epoch: int, metrics: dict) -> None:
-            payload = {f"{model_name}/fold{fold}/seed{seed}/{k}": v for k, v in metrics.items()}
+            # ``epoch`` is logged as a top-level metric so W&B can use it as the custom
+            # x-axis for every per-fit series (``define_metric(..., step_metric="epoch")``).
+            payload: dict = {"epoch": int(epoch)}
+            payload.update({
+                f"{model_name}/fold{fold}/seed{seed}/{k}": v
+                for k, v in metrics.items() if k != "epoch"
+            })
             self.wb.log(payload)
 
         return _fn
+
+    def _log_fit_summary(self, model_name: str, key: str, part: FoldPart, seconds: float,
+                         n_parts_done: int) -> None:
+        if self.wb is None or not getattr(self.wb, "enabled", False):
+            return
+        meta = part.meta or {}
+        val_loss = meta.get("best_val_loss", meta.get("inner_val_metric", float("nan")))
+        val_f1 = meta.get("best_val_macro_f1", float("nan"))
+        payload = {
+            f"{model_name}/fit/{key}/best_epoch": int(meta.get("best_epoch", 0)),
+            f"{model_name}/fit/{key}/best_val_loss": float(val_loss),
+            f"{model_name}/fit/{key}/best_val_macro_f1": float(val_f1),
+            f"{model_name}/fit/{key}/seconds": float(seconds),
+            f"{model_name}/progress/fits_done": int(n_parts_done),
+        }
+        self.wb.log(payload)
 
     def _inner_split(self, inner: np.ndarray, k: int = 0) -> tuple[np.ndarray, np.ndarray]:
         val = inner == k
@@ -209,20 +232,37 @@ class ProfileRunner:
         expected_folds = expected_folds if expected_folds is not None else folds
         store = PartStore(self.run_dir / "parts" / model_name, force=bool(self.train_cfg.get("force", False)))
         resume = bool(self.train_cfg.get("resume", True))
-        for fold in folds:
-            for seed in run_seeds:
-                key = f"fold{fold.fold_id}_seed{seed}"
-                if resume and store.exists(key):
-                    arrays, meta = store.load(key)
-                    part = FoldPart.from_store(key, arrays, meta)
-                    print(f"[{model_name}] resume {key}: cached", flush=True)
-                else:
-                    part = self._fit(model_name, model_cfg, fold, seed, key)
-                    if self.info.is_main:
-                        store.save(key, part.arrays(), part.meta)
-                    print(f"[{model_name}] finished {key}", flush=True)
+        tasks = [(fold, seed) for fold in folds for seed in run_seeds]
+        if self.wb is not None and getattr(self.wb, "enabled", False):
+            # Custom x-axis: every per-fit epoch series is plotted against ``epoch``.
+            # W&B define_metric only accepts a trailing glob (no mid-name wildcards), so
+            # declare one pattern per (fold, seed) fit.
+            self.wb.define_metric("epoch")
+            for fold, seed in tasks:
+                self.wb.define_metric(
+                    f"{model_name}/fold{fold.fold_id}/seed{seed}/*", step_metric="epoch"
+                )
+        bar = make_progress(tasks, desc=f"{model_name} fits", enabled=progress_enabled(), total=len(tasks))
+        for fold, seed in bar:
+            key = f"fold{fold.fold_id}_seed{seed}"
+            if resume and store.exists(key):
+                arrays, meta = store.load(key)
+                part = FoldPart.from_store(key, arrays, meta)
+                print(f"[{model_name}] resume {key}: cached", flush=True)
+            else:
+                t0 = time.time()
+                part = self._fit(model_name, model_cfg, fold, seed, key)
                 if self.info.is_main:
-                    self._write_part_files(model_name, model_cfg, part)
+                    store.save(key, part.arrays(), part.meta)
+                print(f"[{model_name}] finished {key}", flush=True)
+                if self.info.is_main:
+                    self._log_fit_summary(model_name, key, part, time.time() - t0, len(store.keys()))
+            if self.info.is_main:
+                self._write_part_files(model_name, model_cfg, part)
+            if hasattr(bar, "set_postfix"):
+                bar.set_postfix(last=key)
+        if hasattr(bar, "close"):
+            bar.close()
         if self.info.is_main:
             all_parts = []
             for key in store.keys():
@@ -442,7 +482,7 @@ class ProfileRunner:
             model_inner, pp_x_in.transform(Xtr_raw[trn]), ytr[trn], pp_c_in.transform(Ctr_raw[trn]),
             pp_x_in.transform(Xtr_raw[val]), ytr[val], pp_c_in.transform(Ctr_raw[val]),
             settings, seed, self.device, self.loop_info, log_fn=self._log_fn("PG-CBM", fold.fold_id, seed),
-            compound_train=comp_tr[trn],
+            compound_train=comp_tr[trn], desc=f"PG-CBM f{fold.fold_id} s{seed}",
         )
         best_epoch = max(1, res.best_epoch)
         pp_x = fit_standardizer(Xtr_raw, **self.prep)
@@ -451,7 +491,7 @@ class ProfileRunner:
         ctr = pp_c.transform(Ctr_raw)
         model = CBMEncoder(Xtr_raw.shape[1], self.table.n_concepts, self.table.n_classes, hidden=hidden)
         train_fixed(model, Xtr, ytr, ctr, settings, seed, self.device, best_epoch, self.loop_info,
-                    compound_train=comp_tr)
+                    compound_train=comp_tr, desc=f"PG-CBM f{fold.fold_id} s{seed}")
         probs, c_hat = predict_probs(model, Xte, "pgcbm", self.device)
         _, c_hat_train = predict_probs(model, Xtr, "pgcbm", self.device)
         coef = _net(model).head.weight.detach().cpu().numpy().astype(np.float64)
@@ -469,6 +509,8 @@ class ProfileRunner:
         )
         meta = {"fold": fold.fold_id, "seed": seed, "best_epoch": int(best_epoch),
                 "inner_val_metric": float(res.best_metric),
+                "best_val_loss": float(res.best_metric),
+                "best_val_macro_f1": _trace_value(res.trace, res.best_epoch, "val_macro_f1"),
                 "lambda_ld": settings.lambda_ld, "lambda_supcon": settings.lambda_supcon,
                 "supcon_temp": settings.supcon_temp, "ld_surrogate": settings.ld_surrogate,
                 "shuffle_supcon_labels": settings.shuffle_supcon_labels,
@@ -709,6 +751,7 @@ class ProfileRunner:
 
         df = pd.DataFrame(prob_rows)
         seed0 = df[(df["seed"] == 0) & (df["moa"] != DMSO)]
+        mf1 = None
         if len(seed0):
             probs = seed0[[f"p_{c}" for c in classes]].to_numpy()
             y = seed0["y_true_idx"].to_numpy()
@@ -716,9 +759,31 @@ class ProfileRunner:
                 probs, y, self.table.dmso_index,
                 list(range(len(classes) - 1)) if self.table.dmso_index is not None else list(range(len(classes))),
             )
-            if self.wb is not None:
-                self.wb.summary({f"{model_name}/oof_macro_f1_12_seed0": mf1})
-                self.wb.log_artifact(run_dir / f"{model_name}_oof_probs.csv", f"{model_name}-oof", "dataset")
+        if self.wb is not None and getattr(self.wb, "enabled", False):
+            summary: dict[str, float] = {}
+            if mf1 is not None:
+                summary[f"{model_name}/oof_macro_f1_12_seed0"] = mf1
+            per_seed: dict[int, float] = {}
+            for seed in sorted({int(s) for s in df["seed"]} if len(df) else set()):
+                sub = df[(df["seed"] == seed) & (df["moa"] != DMSO)]
+                if not len(sub):
+                    continue
+                seed_mf1 = macro_f1_from_probs(
+                    sub[[f"p_{c}" for c in classes]].to_numpy(), sub["y_true_idx"].to_numpy(),
+                    self.table.dmso_index,
+                    list(range(len(classes) - 1)) if self.table.dmso_index is not None else list(range(len(classes))),
+                )
+                per_seed[seed] = seed_mf1
+                summary[f"{model_name}/oof_macro_f1_12_seed{seed}"] = seed_mf1
+            if per_seed:
+                vals = np.asarray(list(per_seed.values()), dtype=float)
+                summary[f"{model_name}/oof_macro_f1_12_seed_mean"] = float(vals.mean())
+                summary[f"{model_name}/oof_macro_f1_12_seed_sd"] = float(vals.std(ddof=0))
+            summary[f"{model_name}/complete"] = float(not missing)
+            summary[f"{model_name}/n_parts_completed"] = float(len(completed))
+            self.wb.summary(summary)
+            self.wb.log_artifact(run_dir / f"{model_name}_oof_probs.csv", f"{model_name}-oof", "dataset")
+        if mf1 is not None:
             msg = f"[{model_name}] seed0 pooled macro-F1(12) = {mf1:.4f}  ({len(seed0)} treated wells)"
             if missing:
                 msg += f"  [PARTIAL: {len(completed)}/{len(expected)} parts; missing {len(missing)}]"
@@ -751,6 +816,17 @@ def _save_npz(path: Path, **arrays) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez(path, **arrays)
+
+
+def _trace_value(trace: list[dict] | None, epoch: int, key: str) -> float:
+    """Value of ``key`` in the trace record for ``epoch`` (NaN when absent)."""
+    for rec in trace or []:
+        if int(rec.get("epoch", -1)) == int(epoch) and key in rec:
+            try:
+                return float(rec[key])
+            except (TypeError, ValueError):
+                return float("nan")
+    return float("nan")
 
 
 def _z_stats(X: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:

@@ -22,6 +22,18 @@ Sequence:
    * pgcbm_plate                   split=plate     lambda_ld=1.0  lambda_supcon=0.1
 7. /kaggle/working/stage_summary.json with per-run completion + seed-0 macro-F1 +
    the stored model config receipt (lambda values / surrogate / shuffle flag).
+
+Live monitoring (non-fatal, not used for any analysis decision):
+* tqdm bars are forced on in the subprocess logs via ``CONCEPTFAITH_PROGRESS=1``
+  (outer fit loop + per-epoch bar); training subprocess output is streamed to the
+  kernel log as well as saved in ``/kaggle/working/train_<run>.log``.
+* W&B: when the Kaggle secret ``WANDB_API_KEY`` is readable from
+  ``kaggle_secrets.UserSecretsClient`` (UI-attached secret), the key is exported to
+  the training subprocesses (never printed, never written to disk) and each stage
+  logs to project ``conceptfaith-bio``, group ``pgcbm-outer``, tags
+  ``[pgcbm-outer, <stage>, split-<split>]``. One W&B run per stage (7 per launch);
+  the custom x-axis is ``epoch``. If the secret is unavailable, training still runs
+  with ``wandb.enabled=false``.
 """
 from __future__ import annotations
 
@@ -40,6 +52,8 @@ REPO = "https://github.com/kamalesh-codes/ConceptFaith-Bio.git"
 ROOT = WORK / "ConceptFaith-Bio"
 PY = sys.executable
 OUT = WORK / "outputs"
+WANDB_PROJECT = "conceptfaith-bio"
+WANDB_GROUP = "pgcbm-outer"
 
 os.environ["PYTHONPATH"] = str(ROOT / "src")
 os.environ["CONCEPTFAITH_ROOT"] = str(ROOT)
@@ -47,6 +61,7 @@ os.environ["CONCEPTFAITH_DATA"] = str(WORK / "data")
 os.environ["CONCEPTFAITH_EXPERIMENTS"] = str(ROOT / "experiments")
 os.environ["CONCEPTFAITH_OUTPUTS"] = str(OUT)
 os.environ["PYTHONUNBUFFERED"] = "1"
+os.environ["CONCEPTFAITH_PROGRESS"] = "1"
 
 # (stage, run_name, overrides)
 RUNS = [
@@ -62,18 +77,65 @@ RUNS = [
 ]
 
 
-def sh(cmd: list[str], cwd: Path | None = None, log_path: Path | None = None) -> int:
+def _setup_wandb() -> dict:
+    """Export WANDB_API_KEY from the Kaggle user secret when available (never printed)."""
+    info: dict = {"enabled": False, "key_source": None, "project": WANDB_PROJECT, "group": WANDB_GROUP}
+    if os.environ.get("WANDB_API_KEY"):
+        info.update(enabled=True, key_source="env")
+    else:
+        try:
+            from kaggle_secrets import UserSecretsClient
+
+            key = UserSecretsClient().get_secret("WANDB_API_KEY")
+            if key:
+                os.environ["WANDB_API_KEY"] = key
+                info.update(enabled=True, key_source="kaggle_secret")
+        except Exception as exc:  # noqa: BLE001
+            info["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
+    if not info["enabled"]:
+        print("[wandb] WANDB_API_KEY unavailable; training runs use wandb.enabled=false", flush=True)
+    else:
+        print(f"[wandb] key loaded from {info['key_source']}; project={WANDB_PROJECT} group={WANDB_GROUP}",
+              flush=True)
+    return info
+
+
+def _split_tag(overrides: list[str]) -> str:
+    for o in overrides:
+        if o.startswith("split="):
+            return o.split("=", 1)[1]
+    return "primary"
+
+
+def sh(cmd: list[str], cwd: Path | None = None, log_path: Path | None = None,
+       stream: bool = False) -> int:
     print(f"\n$ {' '.join(cmd)}", flush=True)
     t0 = time.time()
     if log_path is None:
         r = subprocess.run(cmd, cwd=str(cwd) if cwd else None)
         print(f"[exit {r.returncode} in {time.time() - t0:.1f}s]", flush=True)
         return r.returncode
-    with open(log_path, "w") as fh:
-        r = subprocess.run(cmd, cwd=str(cwd) if cwd else None,
-                           stdout=fh, stderr=subprocess.STDOUT)
-    print(f"[exit {r.returncode} in {time.time() - t0:.1f}s] log={log_path}", flush=True)
-    return r.returncode
+    with open(log_path, "wb") as fh:
+        proc = subprocess.Popen(cmd, cwd=str(cwd) if cwd else None,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        assert proc.stdout is not None
+        while True:
+            chunk = os.read(proc.stdout.fileno(), 4096)
+            if not chunk:
+                break
+            fh.write(chunk)
+            fh.flush()
+            if stream:
+                # Forward chunks (including tqdm \r updates) to the Kaggle kernel log
+                # while keeping the exact bytes in the per-stage log file.
+                try:
+                    sys.stdout.buffer.write(chunk)
+                    sys.stdout.buffer.flush()
+                except Exception:  # noqa: BLE001
+                    print(chunk.decode("utf-8", errors="replace"), end="", flush=True)
+        rc = proc.wait()
+    print(f"[exit {rc} in {time.time() - t0:.1f}s] log={log_path}", flush=True)
+    return rc
 
 
 def _seed0_macro_f1(run_dir: Path) -> float | None:
@@ -140,6 +202,8 @@ def main() -> int:
     stages: dict = {}
     print("python", sys.version, "cpu_count", os.cpu_count(), flush=True)
     os.makedirs("/tmp/opencode", exist_ok=True)
+    wandb_info = _setup_wandb()
+    stages["wandb"] = wandb_info
 
     # 1. clone repo
     if not ROOT.is_dir():
@@ -196,8 +260,15 @@ def main() -> int:
             ]
             for o in overrides:
                 cmd += ["--set", o]
+            if wandb_info["enabled"]:
+                tags = [WANDB_GROUP, stage_name, f"split-{_split_tag(overrides)}"]
+                for w in ("wandb=online", f"wandb.project={WANDB_PROJECT}",
+                          f"wandb.group={WANDB_GROUP}", f"wandb.tags=[{','.join(tags)}]"):
+                    cmd += ["--set", w]
+            else:
+                cmd += ["--set", "wandb.enabled=false"]
             log_path = WORK / f"train_{run_name}.log"
-            rc = sh(cmd, cwd=ROOT, log_path=log_path)
+            rc = sh(cmd, cwd=ROOT, log_path=log_path, stream=True)
             entry = {"exit": rc, "log": str(log_path)}
             try:
                 entry.update(_run_summary(OUT / run_name))

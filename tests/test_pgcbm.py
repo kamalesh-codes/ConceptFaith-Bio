@@ -26,7 +26,9 @@ from conceptfaith.training.loop import (
     _residual_hsic,
     _supcon_cross_compound,
     evaluate_net,
+    make_progress,
     predict_probs,
+    progress_enabled,
     train_net,
 )
 from conceptfaith.training.profile_runner import ProfileRunner
@@ -195,6 +197,53 @@ class ForwardLossTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(loss))
         self.assertTrue(any(p.grad is not None and torch.isfinite(p.grad).all() for p in self.model.parameters()))
 
+    def test_diag_reports_raw_components_without_changing_loss(self):
+        s = TrainSettings(mode="pgcbm", amp=False, dmso_index=3, lambda_ld=1.0, lambda_supcon=1.0)
+        diag: dict = {}
+        l_diag = _forward_loss(self.model, self.xb, self.yb, self.cb, s, CE, MSE, self.comp, diag=diag)
+        l_ref = _forward_loss(self.model, self.xb, self.yb, self.cb, s, CE, MSE, self.comp)
+        self.assertTrue(torch.allclose(l_diag, l_ref))
+        for k in ("train_ce", "train_concept_mse", "train_ld_penalty", "train_sc_loss"):
+            self.assertIn(k, diag)
+        recomb = (diag["train_ce"] + s.concept_weight * diag["train_concept_mse"]
+                  + s.lambda_ld * diag["train_ld_penalty"]
+                  + s.lambda_supcon * diag["train_sc_loss"])
+        self.assertAlmostEqual(recomb, float(l_ref.detach()), places=5)
+        # Ablations with zero weights still report the raw component diagnostics.
+        s0 = TrainSettings(mode="pgcbm", amp=False, dmso_index=3, lambda_ld=0.0, lambda_supcon=0.0)
+        diag0: dict = {}
+        l0 = _forward_loss(self.model, self.xb, self.yb, self.cb, s0, CE, MSE, self.comp, diag=diag0)
+        self.assertIn("train_ld_penalty", diag0)
+        self.assertIn("train_sc_loss", diag0)
+        self.assertTrue(np.isfinite(diag0["train_ld_penalty"]))
+        self.assertTrue(np.isfinite(diag0["train_sc_loss"]))
+        self.assertAlmostEqual(diag0["train_ce"] + s0.concept_weight * diag0["train_concept_mse"],
+                               float(l0.detach()), places=5)
+
+
+class ProgressGatingTests(unittest.TestCase):
+    def test_env_and_overrides(self):
+        import os
+
+        self.assertFalse(progress_enabled())  # auto is off under unittest
+        self.assertFalse(progress_enabled(False))
+        self.assertTrue(progress_enabled(True))
+        old = os.environ.get("CONCEPTFAITH_PROGRESS")
+        try:
+            os.environ["CONCEPTFAITH_PROGRESS"] = "1"
+            self.assertTrue(progress_enabled())
+            os.environ["CONCEPTFAITH_PROGRESS"] = "0"
+            self.assertFalse(progress_enabled())
+        finally:
+            if old is None:
+                os.environ.pop("CONCEPTFAITH_PROGRESS", None)
+            else:
+                os.environ["CONCEPTFAITH_PROGRESS"] = old
+        self.assertEqual(list(make_progress([1, 2, 3], "x", enabled=False)), [1, 2, 3])
+        bar = make_progress(range(2), "x", enabled=True)
+        self.assertEqual(list(bar), [0, 1])
+        bar.close()
+
 
 class PgcbmTrainingTests(unittest.TestCase):
     def _data(self, seed=0, n=48):
@@ -225,6 +274,13 @@ class PgcbmTrainingTests(unittest.TestCase):
             self.assertTrue(changed)
             self.assertEqual(len(res.trace), 3)
             self.assertTrue(all(np.isfinite(t["train_loss"]) for t in res.trace))
+            for t in res.trace:
+                for k in ("train_ce", "train_concept_mse", "train_ld_penalty", "train_sc_loss",
+                          "val_loss", "val_ce", "val_concept_mse", "val_macro_f1"):
+                    self.assertIn(k, t)
+                self.assertTrue(all(np.isfinite(float(t[k])) for k in
+                                    ("train_ce", "train_concept_mse", "train_ld_penalty", "train_sc_loss",
+                                     "val_loss", "val_ce", "val_concept_mse", "val_macro_f1")))
             runs.append({k: v.clone() for k, v in model.state_dict().items()})
             out = evaluate_net(model, torch.as_tensor(X), torch.as_tensor(y), torch.as_tensor(C),
                                s, torch.device("cpu"))
@@ -342,6 +398,160 @@ class PgcbmRunnerIntegrationTests(unittest.TestCase):
             self.assertIn("z_hat_nuclear_area", con.columns)
             self.assertIn("z_true_nuclear_area", con.columns)
             self.assertEqual(len(con), len(folds[0].test_mask.nonzero()[0]))
+
+
+class _StubWandb:
+    """Minimal WandbLogger-compatible sink used to test the logging payloads."""
+
+    def __init__(self):
+        self.enabled = True
+        self.defs: list[tuple[str, str | None]] = []
+        self.logs: list[dict] = []
+        self.summaries: dict = {}
+        self.artifacts: list[tuple[str, str]] = []
+
+    def define_metric(self, name, step_metric=None):
+        self.defs.append((name, step_metric))
+
+    def log(self, payload, step=None):
+        self.logs.append(dict(payload))
+
+    def summary(self, payload):
+        self.summaries.update(payload)
+
+    def log_artifact(self, path, name, artifact_type="dataset"):
+        self.artifacts.append((str(path), name))
+
+
+class PgcbmLoggingTests(unittest.TestCase):
+    def test_wandb_logger_disabled_and_init_failure_are_nonfatal(self):
+        import sys
+        import types
+        from conceptfaith.logging_utils import WandbLogger
+        from conceptfaith.dist import DistInfo
+
+        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as td:
+            info = DistInfo()
+            off = WandbLogger({"enabled": False}, Path(td), info)
+            off.start(config={"a": 1}, name="x")
+            self.assertFalse(off.enabled)
+            off.define_metric("epoch")
+            off.log({"epoch": 1})
+            off.summary({"a": 1.0})
+
+            def _boom(**_kwargs):
+                raise RuntimeError("auth failed")
+
+            fake = types.SimpleNamespace(init=_boom)
+            old = sys.modules.get("wandb")
+            sys.modules["wandb"] = fake  # type: ignore[assignment]
+            try:
+                wb = WandbLogger({"enabled": True, "mode": "online", "project": "conceptfaith-bio"},
+                                 Path(td) / "r", info)
+                wb.start(config={}, name="x")
+                self.assertFalse(wb.enabled)
+                self.assertIsNone(wb.run)
+                wb.log({"epoch": 1})  # no-op, must not raise
+                wb.define_metric("epoch")
+                wb.summary({"a": 1.0})
+            finally:
+                if old is None:
+                    sys.modules.pop("wandb", None)
+                else:
+                    sys.modules["wandb"] = old
+
+    def test_wandb_config_overrides_compose(self):
+        cfg = compose_config("experiment/train_profile_pgcbm", [
+            "wandb=online", "wandb.project=conceptfaith-bio", "wandb.group=pgcbm-outer",
+            "wandb.tags=[pgcbm-outer,primary]",
+        ])
+        wb_cfg = as_dict(cfg)["wandb"]
+        self.assertTrue(wb_cfg["enabled"])
+        self.assertEqual(wb_cfg["mode"], "online")
+        self.assertEqual(wb_cfg["project"], "conceptfaith-bio")
+        self.assertEqual(wb_cfg["group"], "pgcbm-outer")
+        self.assertEqual(wb_cfg["tags"], ["pgcbm-outer", "primary"])
+
+    def test_run_model_logs_epoch_series_fit_summary_and_variant_summary(self):
+        rng = np.random.default_rng(0)
+        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as td:
+            root = Path(td)
+            n = 632
+            labels = np.array([CLASSES12[i % 12] for i in range(302)] + [DMSO] * 330, dtype=object)
+            rows = []
+            for i in range(n):
+                is_d = i >= 302
+                cn = 1 + (i % 38)
+                fold = (cn - 1) % 4
+                rows.append({
+                    "plate": f"P{i % 22:02d}", "well": f"W{i}",
+                    "compound": "DMSO" if is_d else f"C{cn}",
+                    "compound_n": 0 if is_d else cn,
+                    "concentration": 0.0 if is_d else 1.0,
+                    "treatment_id": f"T{i}", "moa": DMSO if is_d else labels[i],
+                    "label": labels[i], "is_dmso": is_d,
+                    "Count_Cells_mean_per_field": float(rng.uniform(10, 100)),
+                    "primary_fold": -1 if is_d else fold,
+                    "random_fold": -1 if is_d else fold,
+                    "plate_fold": -1 if is_d else fold,
+                })
+            meta = pd.DataFrame(rows)
+            meta_csv = root / "meta.csv"
+            meta.to_csv(meta_csv, index=False)
+            mean = pd.DataFrame(rng.normal(size=(n, 516)), columns=[f"f{j}" for j in range(516)])
+            mean.insert(0, "well", meta["well"])
+            mean.insert(0, "plate", meta["plate"])
+            mean_csv = root / "mean.csv.gz"
+            mean.to_csv(mean_csv, index=False, compression="gzip")
+            feat = pd.DataFrame(rng.normal(size=(n, len(CONCEPTS))), columns=CONCEPTS)
+            feat.insert(0, "well", meta["well"])
+            feat.insert(0, "plate", meta["plate"])
+            feat_csv = root / "concepts.csv"
+            feat.to_csv(feat_csv, index=False)
+            cfg = compose_config("experiment/train_profile_pgcbm", [
+                f"paths.output_root={root / 'out'}",
+                f"data.mean_csv={mean_csv}", f"data.metadata_csv={meta_csv}",
+                f"data.concept_features_csv={feat_csv}",
+                "seeds=[0]", "train.amp=false", "train.max_epochs=2", "train.patience=5",
+                "train.num_threads=1",
+            ])
+            raw = as_dict(cfg)
+            paths = resolve_paths(cfg)
+            table = load_profile_table(paths, raw["data"])
+            folds = build_folds(table.df, raw["split"], table.is_dmso)
+            wb = _StubWandb()
+            runner = ProfileRunner(cfg, paths, table, wandb_logger=wb)
+            mcfg = model_cfg_for(cfg, "PG-CBM")
+            runner.run_model("PG-CBM", folds[:1], mcfg, seeds=[0],
+                             expected_folds=folds[:1], expected_seeds=[0])
+
+            self.assertIn(("epoch", None), wb.defs)
+            self.assertIn(("PG-CBM/fold0/seed0/*", "epoch"), wb.defs)
+            self.assertNotIn(("PG-CBM/fold*/seed*/*", "epoch"), wb.defs)
+            epoch_logs = [p for p in wb.logs if "epoch" in p]
+            self.assertEqual(len(epoch_logs), 2)
+            expected = ("train_loss", "train_ce", "train_concept_mse", "train_ld_penalty",
+                        "train_sc_loss", "val_loss", "val_ce", "val_concept_mse", "val_macro_f1")
+            for payload in epoch_logs:
+                for key in expected:
+                    self.assertIn(f"PG-CBM/fold0/seed0/{key}", payload)
+                self.assertNotIn("PG-CBM/fold0/seed0/epoch", payload)
+                self.assertIsInstance(payload["epoch"], int)
+            fit_logs = [p for p in wb.logs if "PG-CBM/fit/fold0_seed0/best_epoch" in p]
+            self.assertEqual(len(fit_logs), 1)
+            fp = fit_logs[0]
+            self.assertEqual(fp["PG-CBM/progress/fits_done"], 1)
+            self.assertGreaterEqual(fp["PG-CBM/fit/fold0_seed0/best_epoch"], 1)
+            for key in ("best_val_loss", "best_val_macro_f1", "seconds"):
+                self.assertTrue(np.isfinite(fp[f"PG-CBM/fit/fold0_seed0/{key}"]))
+            s = wb.summaries
+            self.assertIn("PG-CBM/oof_macro_f1_12_seed0", s)
+            self.assertEqual(s["PG-CBM/oof_macro_f1_12_seed0"], s["PG-CBM/oof_macro_f1_12_seed0"])
+            self.assertEqual(s["PG-CBM/oof_macro_f1_12_seed_mean"], s["PG-CBM/oof_macro_f1_12_seed0"])
+            self.assertEqual(s["PG-CBM/oof_macro_f1_12_seed_sd"], 0.0)
+            self.assertEqual(s["PG-CBM/complete"], 1.0)
+            self.assertEqual(s["PG-CBM/n_parts_completed"], 1.0)
+            self.assertTrue(wb.artifacts and wb.artifacts[0][1] == "PG-CBM-oof")
 
 
 if __name__ == "__main__":

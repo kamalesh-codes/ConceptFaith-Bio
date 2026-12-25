@@ -15,6 +15,8 @@ tiny), so early-stopping decisions stay in sync without extra collectives.
 from __future__ import annotations
 
 import math
+import os
+import sys
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -28,6 +30,42 @@ from ..seeding import set_seed
 from .checkpoint import capture_rng_state, restore_rng_state
 
 TORCH_DTYPES = {"float32": torch.float32, "float64": torch.float64}
+
+
+def progress_enabled(progress: bool | None = None) -> bool:
+    """Whether to draw tqdm progress bars (``None`` = auto: env var or tty)."""
+    if progress is not None:
+        return bool(progress)
+    value = os.environ.get("CONCEPTFAITH_PROGRESS", "").strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    if "unittest" in sys.modules:
+        return False
+    try:
+        return bool(sys.stderr.isatty())
+    except Exception:  # pragma: no cover
+        return False
+
+
+def make_progress(iterable, desc: str, enabled: bool, initial: int = 0,
+                  total: int | None = None, leave: bool = False):
+    """Wrap ``iterable`` in a tqdm bar when enabled; falls back to ``iterable``."""
+    if not enabled:
+        return iterable
+    try:
+        from tqdm import tqdm
+    except Exception:  # pragma: no cover - tqdm is a required dependency
+        return iterable
+    try:
+        tty = bool(sys.stderr.isatty())
+    except Exception:  # pragma: no cover
+        tty = False
+    return tqdm(
+        iterable, desc=desc, total=total, initial=initial, leave=leave,
+        dynamic_ncols=True, mininterval=(0.2 if tty else 2.0),
+    )
 
 
 @dataclass
@@ -211,7 +249,10 @@ def _forward_loss(
     mse: nn.Module,
     comp_b: torch.Tensor | None = None,
     sc_labels_b: torch.Tensor | None = None,
+    diag: dict | None = None,
 ) -> torch.Tensor:
+    """Training loss. ``diag`` (optional) is filled with detached scalar diagnostics
+    (raw loss components) without changing the returned loss or gradients."""
     mode = settings.mode
     if mode == "bb":
         return ce(model(xb), yb)
@@ -226,8 +267,14 @@ def _forward_loss(
         return ce(logits, yb) + settings.concept_weight * mse(z, cb) + settings.beta * kl
     if mode == "pgcbm":
         logits, c_hat = model(xb)
-        loss = ce(logits, yb) + settings.concept_weight * mse(c_hat, cb)
+        task = ce(logits, yb)
+        concept = mse(c_hat, cb)
+        loss = task + settings.concept_weight * concept
+        if diag is not None:
+            diag["train_ce"] = float(task.detach())
+            diag["train_concept_mse"] = float(concept.detach())
         mask = _treated_mask(yb, settings.dmso_index)
+        pen = None
         if settings.lambda_ld > 0:
             resid = c_hat - cb
             if str(settings.ld_surrogate).lower() == "hsic":
@@ -235,13 +282,33 @@ def _forward_loss(
             else:
                 pen = _residual_class_mean_penalty(resid, yb, mask)
             loss = loss + settings.lambda_ld * pen
+        elif diag is not None:
+            # Diagnostic only: raw penalty value when the term is switched off (ablations).
+            with torch.no_grad():
+                resid = (c_hat - cb).detach()
+                if str(settings.ld_surrogate).lower() == "hsic":
+                    pen = _residual_hsic(resid, yb, mask)
+                else:
+                    pen = _residual_class_mean_penalty(resid, yb, mask)
+        if diag is not None and pen is not None:
+            diag["train_ld_penalty"] = float(pen.detach())
+        sc = None
         if settings.lambda_supcon > 0:
             if comp_b is None:
                 raise ValueError("pgcbm mode with lambda_supcon > 0 requires compound ids per row")
             y_sc = yb if sc_labels_b is None else sc_labels_b
-            loss = loss + settings.lambda_supcon * _supcon_cross_compound(
+            sc = _supcon_cross_compound(
                 c_hat, y_sc, comp_b, mask, temp=settings.supcon_temp,
             )
+            loss = loss + settings.lambda_supcon * sc
+        elif diag is not None and comp_b is not None:
+            with torch.no_grad():
+                y_sc = yb if sc_labels_b is None else sc_labels_b
+                sc = _supcon_cross_compound(
+                    c_hat.detach(), y_sc, comp_b, mask, temp=settings.supcon_temp,
+                )
+        if diag is not None and sc is not None:
+            diag["train_sc_loss"] = float(sc.detach())
         return loss
     raise ValueError(f"unknown training mode: {mode!r}")
 
@@ -262,6 +329,8 @@ def evaluate_net(
     mse = nn.MSELoss(reduction="mean")
     n = len(X)
     total_loss = 0.0
+    task_total = 0.0
+    concept_total = 0.0
     seen = 0
     probs_all: list[np.ndarray] = []
     chat_all: list[np.ndarray] = []
@@ -275,9 +344,11 @@ def evaluate_net(
                 logits, c_hat = net(xb)
                 # Validation loss for PG-CBM is the vCBM objective (early stopping rule
                 # unchanged from vCBM; protocol v2.0 §2).
-                loss = ce(logits, y[start : start + batch_size].to(device)) + settings.concept_weight * mse(
-                    c_hat, c[start : start + batch_size].to(device)
-                )
+                task_val = ce(logits, y[start : start + batch_size].to(device))
+                concept_val = mse(c_hat, c[start : start + batch_size].to(device))
+                loss = task_val + settings.concept_weight * concept_val
+                task_total += float(task_val.item()) * len(xb)
+                concept_total += float(concept_val.item()) * len(xb)
             elif settings.mode == "encoder":
                 c_hat = net.concepts(xb)
                 loss = mse(c_hat, c[start : start + batch_size].to(device))
@@ -301,6 +372,9 @@ def evaluate_net(
         if settings.mode in ("vcbm", "mcbm", "pgcbm", "encoder", "ibcbm"):
             chat_all.append(c_hat.float().cpu().numpy())
     out: dict = {"loss": total_loss / max(seen, 1)}
+    if settings.mode in ("vcbm", "mcbm", "pgcbm"):
+        out["val_ce"] = task_total / max(seen, 1)
+        out["val_concept_mse"] = concept_total / max(seen, 1)
     probs = np.concatenate(probs_all, axis=0) if probs_all else None
     if probs is not None and y is not None:
         out["probs"] = probs
@@ -379,6 +453,8 @@ def train_net(
     checkpoint=None,
     log_fn: Callable[[int, dict], None] | None = None,
     compound_train: np.ndarray | None = None,
+    desc: str | None = None,
+    progress: bool | None = None,
 ) -> TrainResult:
     info = dist_info or DistInfo()
     set_seed(seed, deterministic=settings.deterministic)
@@ -422,7 +498,12 @@ def train_net(
             trace = list(payload.get("trace", []))
             restore_rng_state(payload.get("rng"))
 
-    for epoch in range(start_epoch, settings.max_epochs + 1):
+    show_progress = progress_enabled(progress)
+    bar = make_progress(
+        range(start_epoch, settings.max_epochs + 1), desc=desc or "train",
+        enabled=show_progress, initial=max(0, start_epoch - 1), total=settings.max_epochs,
+    )
+    for epoch in bar:
         sampler = _sampler(len(ds), info, seed, epoch, shuffle=True)
         loader = DataLoader(
             ds,
@@ -435,6 +516,7 @@ def train_net(
         model.train()
         running = 0.0
         seen = 0
+        diag_sums: dict[str, float] = {}
         y_sc_epoch = None
         if settings.mode == "pgcbm" and settings.shuffle_supcon_labels and ytr is not None:
             # Ablation control: permute the labels used by the SC term only, once per
@@ -448,8 +530,9 @@ def train_net(
             comp_b = None if comp_t is None else comp_t[bidx].to(device, non_blocking=True)
             sc_b = None if y_sc_epoch is None else y_sc_epoch[bidx].to(device, non_blocking=True)
             optimizer.zero_grad(set_to_none=True)
+            diag = {} if settings.mode == "pgcbm" else None
             with autocast(device, enabled=settings.amp):
-                loss = _forward_loss(model, xb, yb, cb, settings, ce, mse, comp_b, sc_b)
+                loss = _forward_loss(model, xb, yb, cb, settings, ce, mse, comp_b, sc_b, diag=diag)
             if scaler.is_enabled():
                 scaler.scale(loss).backward()
                 if settings.grad_clip:
@@ -464,6 +547,9 @@ def train_net(
                 optimizer.step()
             running += float(loss.item()) * len(xb)
             seen += len(xb)
+            if diag:
+                for name, val in diag.items():
+                    diag_sums[name] = diag_sums.get(name, 0.0) + float(val) * len(xb)
 
         metrics = evaluate_net(model, Xva, yva, cva, settings, device)
         train_loss = running / max(seen, 1)
@@ -471,9 +557,24 @@ def train_net(
         record = {"epoch": epoch, "train_loss": train_loss, "val_loss": metrics["loss"], "val_metric": value}
         if "macro_f1" in metrics:
             record["val_macro_f1"] = metrics["macro_f1"]
+        if "val_ce" in metrics:
+            record["val_ce"] = metrics["val_ce"]
+        if "val_concept_mse" in metrics:
+            record["val_concept_mse"] = metrics["val_concept_mse"]
+        for name, total in diag_sums.items():
+            record[name] = total / max(seen, 1)
         trace.append(record)
         if log_fn is not None:
             log_fn(epoch, record)
+        if hasattr(bar, "set_postfix"):
+            pf = {"loss": f"{record['train_loss']:.4f}", "val": f"{record['val_loss']:.4f}"}
+            if "val_macro_f1" in record:
+                pf["f1"] = f"{record['val_macro_f1']:.4f}"
+            if "train_ld_penalty" in record:
+                pf["ld"] = f"{record['train_ld_penalty']:.4f}"
+            if "train_sc_loss" in record:
+                pf["sc"] = f"{record['train_sc_loss']:.4f}"
+            bar.set_postfix(pf, refresh=False)
 
         improved = value > best + 1e-8 if settings.metric == "macro_f1" else value < best - 1e-8
         if improved:
@@ -502,6 +603,8 @@ def train_net(
         if settings.patience and bad >= settings.patience:
             break
 
+    if hasattr(bar, "close"):
+        bar.close()
     if best_state is not None:
         _load_state_dict(model, best_state)
     return TrainResult(best_epoch=best_epoch, best_metric=float(best), trace=trace)
@@ -519,6 +622,8 @@ def train_fixed(
     dist_info: DistInfo | None = None,
     log_fn: Callable[[int, dict], None] | None = None,
     compound_train: np.ndarray | None = None,
+    desc: str | None = None,
+    progress: bool | None = None,
 ) -> TrainResult:
     """Train for a fixed number of epochs without validation (final refit)."""
     info = dist_info or DistInfo()
@@ -537,12 +642,19 @@ def train_fixed(
     ce = nn.CrossEntropyLoss(weight=_class_weight_tensor(settings, device))
     mse = nn.MSELoss()
     trace = []
-    for epoch in range(1, max(1, int(epochs)) + 1):
+    n_epochs = max(1, int(epochs))
+    show_progress = progress_enabled(progress)
+    bar = make_progress(
+        range(1, n_epochs + 1), desc=(desc or "train") + " refit",
+        enabled=show_progress, total=n_epochs,
+    )
+    for epoch in bar:
         sampler = _sampler(len(ds), info, seed, epoch, shuffle=True)
         loader = DataLoader(ds, batch_size=settings.batch_size, sampler=sampler, drop_last=False, num_workers=0)
         model.train()
         running = 0.0
         seen = 0
+        diag_sums: dict[str, float] = {}
         y_sc_epoch = None
         if settings.mode == "pgcbm" and settings.shuffle_supcon_labels and ytr is not None:
             g = torch.Generator().manual_seed(int(seed) * 100003 + epoch)
@@ -552,8 +664,9 @@ def train_fixed(
             comp_b = None if comp_t is None else comp_t[bidx].to(device)
             sc_b = None if y_sc_epoch is None else y_sc_epoch[bidx].to(device)
             optimizer.zero_grad(set_to_none=True)
+            diag = {} if settings.mode == "pgcbm" else None
             with autocast(device, enabled=settings.amp):
-                loss = _forward_loss(model, xb, yb, cb, settings, ce, mse, comp_b, sc_b)
+                loss = _forward_loss(model, xb, yb, cb, settings, ce, mse, comp_b, sc_b, diag=diag)
             if scaler.is_enabled():
                 scaler.scale(loss).backward()
                 if settings.grad_clip:
@@ -568,10 +681,24 @@ def train_fixed(
                 optimizer.step()
             running += float(loss.item()) * len(xb)
             seen += len(xb)
+            if diag:
+                for name, val in diag.items():
+                    diag_sums[name] = diag_sums.get(name, 0.0) + float(val) * len(xb)
         rec = {"epoch": epoch, "train_loss": running / max(seen, 1)}
+        for name, total in diag_sums.items():
+            rec[name] = total / max(seen, 1)
         trace.append(rec)
         if log_fn is not None:
             log_fn(epoch, rec)
+        if hasattr(bar, "set_postfix"):
+            pf = {"loss": f"{rec['train_loss']:.4f}"}
+            if "train_ld_penalty" in rec:
+                pf["ld"] = f"{rec['train_ld_penalty']:.4f}"
+            if "train_sc_loss" in rec:
+                pf["sc"] = f"{rec['train_sc_loss']:.4f}"
+            bar.set_postfix(pf, refresh=False)
+    if hasattr(bar, "close"):
+        bar.close()
     return TrainResult(best_epoch=int(epochs), best_metric=float("nan"), trace=trace)
 
 
