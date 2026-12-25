@@ -465,6 +465,34 @@ class PgcbmLoggingTests(unittest.TestCase):
                 else:
                     sys.modules["wandb"] = old
 
+    def test_summary_also_logs_history_row(self):
+        import types
+        from conceptfaith.logging_utils import WandbLogger
+        from conceptfaith.dist import DistInfo
+
+        class _Run:
+            def __init__(self, fail_log=False):
+                self.summary = {}
+                self.logged = []
+                self.fail_log = fail_log
+
+            def log(self, payload, step=None):
+                if self.fail_log:
+                    raise RuntimeError("offline")
+                self.logged.append(dict(payload))
+
+        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as td:
+            wb = WandbLogger({"enabled": True, "mode": "offline"}, Path(td), DistInfo())
+            run = _Run()
+            wb.run = run
+            wb.summary({"a": 0.5, "b": 1, "skip": "x"})
+            self.assertEqual(run.summary, {"a": 0.5, "b": 1.0})
+            self.assertEqual(run.logged, [{"a": 0.5, "b": 1.0}])
+            r2 = _Run(fail_log=True)
+            wb.run = r2
+            wb.summary({"a": 0.5})  # summary still set; log failure is non-fatal
+            self.assertEqual(r2.summary, {"a": 0.5})
+
     def test_wandb_config_overrides_compose(self):
         cfg = compose_config("experiment/train_profile_pgcbm", [
             "wandb=online", "wandb.project=conceptfaith-bio", "wandb.group=pgcbm-outer",

@@ -82,9 +82,17 @@ class WandbLogger:
     def summary(self, metrics: dict[str, Any]) -> None:
         if not self.enabled or self.run is None:
             return
-        for k, v in metrics.items():
-            if isinstance(v, (int, float)):
-                self.run.summary[k] = float(v)
+        clean = {k: float(v) for k, v in metrics.items() if isinstance(v, (int, float))}
+        if not clean:
+            return
+        for k, v in clean.items():
+            self.run.summary[k] = float(v)
+        # Also append the final scalars to history once: W&B line-plot panels render
+        # from history rows, so summary-only keys otherwise show "no data".
+        try:
+            self.run.log(clean)
+        except Exception as exc:  # pragma: no cover - monitoring only
+            print(f"[wandb] summary history log failed: {exc}")
 
     def log_artifact(self, path: str | Path, name: str, artifact_type: str = "dataset") -> None:
         if not self.enabled or self.run is None or not self.log_artifacts:
