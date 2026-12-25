@@ -14,6 +14,12 @@ Nested design per protocol §6.2(4):
 - Compare pooled OOF probe macro-F1 / macro-AUROC to a 1,000-permutation
   label-permutation null (training labels permuted per outer fold).
 
+Corrected 2026-12-25 (units defect, see notes/2026-12-24-h1-measurement-hardening.md
+§1.4): the held-out test residuals used to re-standardise the saved c_hat with
+the raw-concept pp_c mean/SD, although c_hat is already in concept z-units; the
+reported null was an artefact of that rescaling. Test residuals now use the
+saved `z_hat_*` columns directly: z_hat - z_true.
+
 Run with /home/iris/.pyenv/shims/python3.
 """
 from __future__ import annotations
@@ -140,21 +146,17 @@ def main():
                 train_res.append(res_by_global[gi])
                 train_y.append(y13[gi])
                 train_comp.append(df.iloc[gi]["compound"])
-            # test residuals from saved OOF concepts: put c_hat in the same
-            # outer-train true-concept standardization (pp_c) as z_true
-            payload = torch.load(RUNS / "primary/models" / f"{model_name}_fold{fold}_seed0.pt",
-                                 map_location="cpu", weights_only=False)
-            pp_c_outer = payload["pp_c"]
-            mu_c = np.asarray(pp_c_outer["mu"])
-            sd_c = np.asarray(pp_c_outer["sd"])
+            # test residuals from saved OOF concepts: `z_hat_*` is already the
+            # concept prediction in z-units (the network was trained against
+            # standardised concept targets); `z_true_*` is in the same units.
+            # (Do not re-standardise c_hat with the raw-concept pp_c stats.)
             test_global = np.where(test_mask.to_numpy())[0]
             for gi in test_global:
                 key = f"{df.iloc[gi]['plate']}|{df.iloc[gi]['well']}"
                 row = oof.loc[oof_key == key]
                 assert len(row) == 1, f"oof key missing {key}"
                 row = row.iloc[0]
-                c_hat = np.array([float(row[f"c_hat_{c}"]) for c in CONCEPTS])
-                z_hat = (c_hat - mu_c) / sd_c
+                z_hat = np.array([float(row[f"z_hat_{c}"]) for c in CONCEPTS])
                 z_true = np.array([float(row[f"z_true_{c}"]) for c in CONCEPTS])
                 test_res.append(z_hat - z_true)
                 test_y.append(y13[gi])
