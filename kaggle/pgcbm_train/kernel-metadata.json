@@ -1,0 +1,14 @@
+{
+  "id": "kamaleshcodes/conceptfaith-bio-pg-cbm-train",
+  "title": "ConceptFaith-Bio pg-cbm train",
+  "code_file": "main.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": false,
+  "enable_internet": true,
+  "dataset_sources": ["kamaleshcodes/conceptfaith-bio-oof-concepts"],
+  "kernel_sources": [],
+  "competition_sources": [],
+  "keywords": ["biology"]
+}
