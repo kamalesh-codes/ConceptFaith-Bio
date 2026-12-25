@@ -59,12 +59,23 @@ def sh(cmd: list[str], cwd: Path | None = None, log_path: Path | None = None) ->
 
 
 def find_inputs() -> Path:
-    cands = sorted(Path("/kaggle/input").glob("*/audit_inputs"))
-    if not cands:
-        cands = sorted(Path("/kaggle/input").glob("audit_inputs"))
-    if not cands:
-        raise FileNotFoundError("audit_inputs not found under /kaggle/input")
-    return cands[0]
+    base = Path("/kaggle/input")
+    for pat in ("*/audit_inputs", "audit_inputs"):
+        cands = sorted(base.glob(pat))
+        if cands:
+            return cands[0]
+    zips = sorted(base.rglob("audit_inputs.zip"))
+    if zips:
+        import zipfile as _zip
+        dst = WORK / "audit_inputs_unzipped"
+        if not (dst / "audit_inputs").is_dir():
+            dst.mkdir(parents=True, exist_ok=True)
+            with _zip.ZipFile(zips[0]) as zf:
+                print(f"extracting {zips[0]} -> {dst}", flush=True)
+                zf.extractall(dst)
+        return dst / "audit_inputs"
+    listing = [str(p) for p in base.rglob("*")][:40]
+    raise FileNotFoundError(f"audit_inputs not found under /kaggle/input; listing={listing}")
 
 
 def copy_inputs(inputs: Path) -> dict:
