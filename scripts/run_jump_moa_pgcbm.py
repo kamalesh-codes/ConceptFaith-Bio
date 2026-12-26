@@ -63,6 +63,7 @@ from conceptfaith.training.loop import (  # noqa: E402
     train_fixed,
     train_net,
 )
+from jump_moa_monitor import JumpMonitor  # noqa: E402
 from sklearn.metrics import f1_score  # noqa: E402
 
 # --------------------------------------------------------------------------- #
@@ -377,10 +378,20 @@ def fit_one(cond: dict, model_name: str, seed: int, fold_id: int, folds: np.ndar
 # --------------------------------------------------------------------------- #
 # Arm-level metrics
 # --------------------------------------------------------------------------- #
+def _emit(progress_cb, event: str, **info) -> None:
+    """Call ``progress_cb(event, info)`` and never let monitoring break a run."""
+    if progress_cb is None:
+        return
+    try:
+        progress_cb(event, info)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def compute_arm_metrics(arm: str, cond_name: str, split: str, oof: pd.DataFrame,
                         n_classes: int, n_compounds: int, n_wells: int,
                         n_boot: int = N_BOOT, n_perm: int = N_PERM,
-                        n_jobs: int = 1) -> dict:
+                        n_jobs: int = 1, progress_cb=None) -> dict:
     """Compute residual-probe leakage, contrasts and decision for one arm."""
     oof = oof.copy()
     concepts = [c[len("z_hat_"):] for c in oof.columns if c.startswith("z_hat_")]
@@ -442,19 +453,23 @@ def compute_arm_metrics(arm: str, cond_name: str, split: str, oof: pd.DataFrame,
         seed_list = [data[m][s] for s in seeds]
         R_list = [d["R"] for d in seed_list]
 
-        lambda_point_seeds = [
-            float(L.lambda_metrics(d["R"], d["y"], d["fold"], n_classes=n_classes)["lambda_auroc"])
-            for d in seed_list
-        ]
+        lambda_point_seeds = []
+        for s, d in zip(seeds, seed_list):
+            val = float(L.lambda_metrics(d["R"], d["y"], d["fold"],
+                                         n_classes=n_classes)["lambda_auroc"])
+            lambda_point_seeds.append(val)
+            _emit(progress_cb, "lambda_point", model=m, seed=int(s), value=val)
         lambda_mean = float(np.mean(lambda_point_seeds))
         lambda_sd = (float(np.std(lambda_point_seeds, ddof=1))
                      if len(lambda_point_seeds) > 1 else 0.0)
 
-        null_stack = [
-            L.permutation_null(d["R"], d["y"], d["fold"], perms,
-                               n_classes=n_classes, n_jobs=n_jobs)["null_macro_auroc"]
-            for d in seed_list
-        ]
+        null_stack = []
+        for s, d in zip(seeds, seed_list):
+            nulls = L.permutation_null(d["R"], d["y"], d["fold"], perms,
+                                       n_classes=n_classes, n_jobs=n_jobs)["null_macro_auroc"]
+            null_stack.append(nulls)
+            _emit(progress_cb, "permutation_null", model=m, seed=int(s),
+                  mean=float(np.nanmean(nulls)))
         null_seedavg = np.mean(np.stack(null_stack, axis=0), axis=0)
         null_mean = float(np.nanmean(null_seedavg))
         null_sd = float(np.nanstd(null_seedavg))
@@ -475,6 +490,8 @@ def compute_arm_metrics(arm: str, cond_name: str, split: str, oof: pd.DataFrame,
             "ci95": L.quantile_ci(boot),
             "draws": [float(v) for v in boot],
         }
+        _emit(progress_cb, "bootstrap", model=m,
+              mean=bootstrap["mean"], ci95=bootstrap["ci95"])
 
         macro_f1_seeds = [
             macro_f1_from_pred(d["y"], d["pred"]) for d in seed_list
@@ -545,6 +562,7 @@ def compute_arm_metrics(arm: str, cond_name: str, split: str, oof: pd.DataFrame,
 
         uc, idx_by = L.cluster_index_lists(comp)
         deltas = np.empty(int(n_boot), dtype=float)
+        f1_every = max(1, int(n_boot) // 20)
         for b in range(int(n_boot)):
             choice = choices[b]
             idx = np.concatenate([idx_by[int(i)] for i in choice])
@@ -556,6 +574,8 @@ def compute_arm_metrics(arm: str, cond_name: str, split: str, oof: pd.DataFrame,
                 ]
                 means[m] = float(np.mean(f1s))
             deltas[b] = means["PG-CBM"] - means["vCBM"]
+            if (b + 1) % f1_every == 0 or b + 1 == int(n_boot):
+                _emit(progress_cb, "f1_bootstrap", done=b + 1, total=int(n_boot))
         ci95_f1 = L.quantile_ci(deltas)
         paired_delta_macro_f1 = {
             "delta_macro_f1_point": float(
@@ -649,12 +669,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--n-jobs", type=int, default=1)
     ap.add_argument("--num-threads", type=int, default=NUM_THREADS)
     ap.add_argument("--data-dir", default="")
+    ap.add_argument("--no-wandb", action="store_true",
+                    help="disable optional W&B progress monitoring")
     args = ap.parse_args(argv)
 
     torch.set_num_threads(int(args.num_threads))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    monitor = JumpMonitor(enabled=False if args.no_wandb else None)
 
     if args.arm == "all":
         arm_names = list(ARMS.keys())
@@ -673,6 +696,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.folds.strip() != "" else None
     spec = load_concept_spec()
     data_dir = args.data_dir if args.data_dir else None
+    monitor.stage("run_start", n_arms=len(arm_names), n_models=len(models),
+                  n_seeds=len(seed_override) if seed_override is not None else 0)
 
     summary_path = out_dir / "jump_moa_summary.json"
     if args.stage in ("train", "all"):
@@ -738,6 +763,13 @@ def main(argv: list[str] | None = None) -> int:
                               f"n_train={meta['n_train_wells']} "
                               f"n_test={meta['n_test_wells']} "
                               f"({time.time() - t0:.1f}s)", flush=True)
+                        monitor.fit(arm=arm, model=model_name, fold=int(fold_id),
+                                    seed=int(seed),
+                                    best_epoch=int(meta["best_epoch"]),
+                                    val_loss=float(meta["inner_val_loss"]),
+                                    seconds=float(time.time() - t0),
+                                    n_train=int(meta["n_train_wells"]),
+                                    n_test=int(meta["n_test_wells"]))
                 # Flush after each fold so a pre-empted run keeps finished work.
                 fits_df = pd.DataFrame(fits_rows)
                 if not fits_df.empty and {"model", "fold", "seed"}.issubset(fits_df.columns):
@@ -756,6 +788,8 @@ def main(argv: list[str] | None = None) -> int:
                 oof_df.to_csv(oof_path, index=False)
             print(f"[train] arm={arm} complete fits={len(fits_rows)} "
                   f"oof_rows={len(oof_rows)}", flush=True)
+            monitor.stage(f"train_done_{arm}", fits=len(fits_rows),
+                          oof_rows=len(oof_rows))
 
     if args.stage in ("metrics", "all"):
         if summary_path.exists():
@@ -796,10 +830,12 @@ def main(argv: list[str] | None = None) -> int:
                 n_wells=int(cond["n_treated_wells"]),
                 n_boot=int(args.n_boot), n_perm=int(args.n_perm),
                 n_jobs=int(args.n_jobs),
+                progress_cb=lambda event, info, _arm=arm: monitor.metric_event(_arm, event, info),
             )
             save_json(metrics, out_dir / f"metrics_{arm}.json")
             summary[arm] = _compact_summary_block(metrics)
             save_json(summary, summary_path)
+            monitor.arm_metrics(arm, summary[arm])
             for m, blk in metrics["per_model"].items():
                 print(f"[metrics] {arm} {m}: lambda={blk['lambda_mean']:.4f} "
                       f"(sd={blk['lambda_sd']:.4f}, null_q95={blk['null_q95']:.4f}, "
@@ -814,6 +850,13 @@ def main(argv: list[str] | None = None) -> int:
                       f"ci95={pf['bootstrap']['ci95']} "
                       f"replication_supported={metrics['replication_supported']}",
                       flush=True)
+            monitor.stage(f"metrics_done_{arm}")
+    monitor.stage("run_end")
+    try:
+        save_json(monitor.status(), out_dir / "monitor_status.json")
+    except Exception:  # noqa: BLE001
+        pass
+    monitor.finish()
     return 0
 
 

@@ -47,6 +47,9 @@ for _k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
     os.environ[_k] = "1"
 
 JUMP_DIR = ROOT / "sources" / "downloads" / "data" / "jump_moa"
+WANDB_PROJECT = "conceptfaith-bio"
+WANDB_GROUP = "jump-moa"
+WANDB_RUN_NAME = "jump-moa-v22-all"
 JUMP_BASE = "https://cellpainting-gallery.s3.amazonaws.com/cpg0002-jump-scope/source_4/workspace/profiles"
 JUMP_FILES: list[tuple[str, str]] = [
     ("Scope1_Yokogawa_Japan_20X_normalized.csv.gz",
@@ -105,6 +108,42 @@ def sh(cmd: list[str], cwd: Path | None = None, log_path: Path | None = None) ->
                            stdout=fh, stderr=subprocess.STDOUT)
     print(f"[exit {r.returncode} in {time.time() - t0:.1f}s] log={log_path}", flush=True)
     return r.returncode
+
+
+def setup_wandb_env() -> dict:
+    """Export WANDB_API_KEY from the Kaggle user secret for progress monitoring.
+
+    Monitoring only: the JUMP run is numerically identical with or without it
+    (the monitor falls back to a silent no-op when the key or wandb is absent).
+    Never prints the key.
+    """
+    info: dict = {"enabled": False, "key_source": None, "project": WANDB_PROJECT,
+                  "group": WANDB_GROUP, "name": WANDB_RUN_NAME}
+    if os.environ.get("WANDB_API_KEY"):
+        info.update(enabled=True, key_source="env")
+    else:
+        try:
+            from kaggle_secrets import UserSecretsClient
+
+            key = UserSecretsClient().get_secret("WANDB_API_KEY")
+            if key:
+                os.environ["WANDB_API_KEY"] = key
+                info.update(enabled=True, key_source="kaggle_secret")
+        except Exception as exc:  # noqa: BLE001
+            info["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
+    if info["enabled"]:
+        os.environ["WANDB_PROJECT"] = WANDB_PROJECT
+        os.environ["WANDB_GROUP"] = WANDB_GROUP
+        os.environ["WANDB_RUN_NAME"] = WANDB_RUN_NAME
+        os.environ["JUMP_MOA_WANDB"] = "1"
+        print(f"[wandb] key loaded from {info['key_source']}; "
+              f"project={WANDB_PROJECT} group={WANDB_GROUP} name={WANDB_RUN_NAME}",
+              flush=True)
+    else:
+        os.environ["JUMP_MOA_WANDB"] = "0"
+        print("[wandb] WANDB_API_KEY unavailable; JUMP run continues without monitoring",
+              flush=True)
+    return info
 
 
 def find_inputs() -> Path | None:
@@ -181,6 +220,7 @@ def main() -> int:
     print("python", sys.version, "cpu_count", os.cpu_count(), flush=True)
     os.makedirs("/tmp/opencode", exist_ok=True)
     OUT.mkdir(parents=True, exist_ok=True)
+    stage["wandb"] = setup_wandb_env()
 
     # 1. clone
     if not ROOT.is_dir():
@@ -243,6 +283,12 @@ def main() -> int:
         "--out-dir", str(OUT),
     ], cwd=ROOT, log_path=run_log)
     stage["jump_moa"] = {"exit": rc, "out_dir": str(OUT), "log": str(run_log)}
+    try:
+        mp = OUT / "monitor_status.json"
+        if mp.exists():
+            stage["jump_moa"]["monitor"] = json.loads(mp.read_text())
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
 
     # 8. summary + zip
     summary: dict = {"stages": stage, "out_dir": str(OUT)}

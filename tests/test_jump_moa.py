@@ -422,5 +422,124 @@ class TestComputeArmMetrics(unittest.TestCase):
             self.res2["paired_delta_lambda"]["delta_boot_mean"])
 
 
+class TestJumpMonitor(unittest.TestCase):
+    """W&B monitor is optional: no-op when disabled, never raises, logs keys."""
+
+    _PER_MODEL = {
+        "vCBM": {"lambda_mean": 0.5, "lambda_sd": 0.01, "null_q95": 0.52,
+                 "p_perm": 0.4, "macro_f1_mean": 0.2, "accuracy_mean": 0.25,
+                 "bootstrap_ci95": [0.45, 0.55]},
+    }
+    _BLOCK = {
+        "per_model": _PER_MODEL,
+        "paired_delta_lambda": {"delta_lambda_point": -0.1, "ci95": [-0.2, -0.02]},
+        "paired_delta_macro_f1": {"delta_macro_f1_point": 0.0,
+                                  "bootstrap": {"ci95": [-0.02, 0.02]}},
+        "replication_supported": False,
+    }
+
+    def _exercise(self, m):
+        m.fit(arm="primary", model="vCBM", fold=0, seed=0, best_epoch=3,
+              val_loss=1.0, seconds=0.1, n_train=364, n_test=4)
+        m.metric_event("primary", "lambda_point",
+                       {"model": "vCBM", "seed": 0, "value": 0.5})
+        m.metric_event("primary", "permutation_null",
+                       {"model": "vCBM", "seed": 0, "mean": 0.5})
+        m.metric_event("primary", "bootstrap",
+                       {"model": "vCBM", "mean": 0.5, "ci95": [0.4, 0.6]})
+        m.metric_event("primary", "f1_bootstrap", {"done": 10, "total": 100})
+        m.arm_metrics("primary", self._BLOCK)
+        m.stage("run_end")
+        m.finish()
+
+    def test_disabled_is_noop(self):
+        import jump_moa_monitor as MON
+
+        m = MON.JumpMonitor(enabled=False)
+        self._exercise(m)
+        self.assertFalse(m.enabled)
+        self.assertIsNone(m._wandb)
+        self.assertFalse(m.status()["enabled"])
+
+    def test_enabled_logs_payloads_via_fake_wandb(self):
+        import jump_moa_monitor as MON
+
+        ev: list[tuple[str, dict]] = []
+        finished: list[bool] = []
+
+        class _FakeWandb:
+            @staticmethod
+            def init(**kwargs):
+                ev.append(("init", dict(kwargs)))
+                return object()
+
+            @staticmethod
+            def log(payload):
+                ev.append(("log", dict(payload)))
+
+            @staticmethod
+            def finish():
+                finished.append(True)
+
+        prev = sys.modules.get("wandb")
+        sys.modules["wandb"] = _FakeWandb
+        try:
+            m = MON.JumpMonitor(enabled=True, project="p", group="g", name="n")
+            self._exercise(m)
+        finally:
+            if prev is None:
+                sys.modules.pop("wandb", None)
+            else:
+                sys.modules["wandb"] = prev
+        kinds = [k for k, _ in ev]
+        self.assertEqual(kinds[0], "init")
+        self.assertEqual(ev[0][1]["project"], "p")
+        self.assertEqual(ev[0][1]["group"], "g")
+        keys = set().union(*[set(p) for k, p in ev if k == "log"])
+        for want in ("fit/total", "fit/primary/vCBM/inner_val_loss",
+                     "metrics/primary/vCBM/lambda_point_seed0",
+                     "metrics/primary/vCBM/bootstrap_ci_low",
+                     "metrics/f1_bootstrap_done", "metrics/primary/vCBM/lambda_mean",
+                     "metrics/primary/delta_lambda", "stage/run_end"):
+            self.assertIn(want, keys)
+        self.assertEqual(len(finished), 1)
+
+    def test_init_and_log_failures_degrade_to_noop(self):
+        import jump_moa_monitor as MON
+
+        class _BadInit:
+            @staticmethod
+            def init(**kwargs):
+                raise RuntimeError("no key")
+
+        class _BadLog:
+            @staticmethod
+            def init(**kwargs):
+                return object()
+
+            @staticmethod
+            def log(payload):
+                raise RuntimeError("network down")
+
+            @staticmethod
+            def finish():
+                return None
+
+        for fake, needle in ((_BadInit, "no key"), (_BadLog, "network down")):
+            prev = sys.modules.get("wandb")
+            sys.modules["wandb"] = fake
+            try:
+                m = MON.JumpMonitor(enabled=True, project="p", group="g", name="n")
+                self._exercise(m)  # must not raise
+                st = m.status()
+            finally:
+                if prev is None:
+                    sys.modules.pop("wandb", None)
+                else:
+                    sys.modules["wandb"] = prev
+            self.assertFalse(m.enabled)
+            self.assertIn(needle, (st["init_error"] or "") + (st["log_error"] or ""))
+
+
 if __name__ == "__main__":
     unittest.main()
