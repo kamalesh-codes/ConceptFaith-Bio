@@ -118,7 +118,11 @@ md_table(shuf_tab, TAB / "table2_h1_shuffle_controls.md")
 
 # H1 residual probe + BH
 rp = read_json(MET / "primary" / "h1_residual_probe.json")
-rp_bh = read_json(MET / "primary" / "h1_residual_probe_bh.json") if (MET / "primary" / "h1_residual_probe_bh.json").exists() else None
+rp_bh = None
+for bh_path in [MET / "corrections" / "h1_residual_probe_bh_corrected.json", MET / "primary" / "h1_residual_probe_bh.json"]:
+    if bh_path.exists():
+        rp_bh = read_json(bh_path)
+        break
 rp_rows = []
 for m, v in rp.items():
     q_f1 = q_auc = None
