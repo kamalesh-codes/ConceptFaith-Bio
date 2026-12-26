@@ -8,6 +8,15 @@ Perturbation-grounded faithfulness audit of concept explanations for mechanism-o
 
 All outputs preserve the frozen conventions of the existing pipeline (`classes13`, 13-class OOF CSVs, concept OOF schemas, and `coef`/`intercept` head-weight JSON).
 
+**Audit status (protocols v1.0–v2.2, complete 2026-12-26).** The paper audits concept explanations for MoA prediction on the compound-grouped BBBC021 primary split (302 treated wells, 38 compounds, 12 MoA classes) and adds two pre-registered arms: a **concept-leakage-reducing variant (PG-CBM)** — a training-objective change to the `vCBM` architecture (class-mean residual label-dependence penalty + cross-compound MoA supervised-contrastive loss; frozen `λ_ld = 1.0`, `λ_sc = 0.1`) — and a **non-dose replication on JUMP-MOA** (`cpg0002-jump-scope`, one plate, 43 MoA classes, single 3 µM dose). New with v1.1–v2.2:
+
+- **Λ**, the primary concept-leakage metric (cross-fitted multinomial-LR probe on out-of-fold residuals → macro-AUROC, label-permutation null ≥ 1,000, compound-cluster bootstrap 10,000), plus S1/S2 diagnostics and a fixed-probe bootstrap check (D1).
+- **Ablation matrix** of the PG-CBM losses (λ_ld = 0, λ_sc = 0, HSIC label dependence, shuffled supervised contrastive) and two downstream-validity arms (held-out-MoA, leave-one-compound-out).
+- **JUMP-MOA replication** (primary leave-one-compound-out, descriptive well-level random arm, four secondary concept-condition sets).
+- **Reporting checklist v1.1** for concept explanations in bioimaging (`experiments/reporting-checklist.md` when the audit tree is present; it is not part of this code release).
+
+Key reported results, in one line each: `vCBM` shows detectable concept leakage (Λ 0.7660 vs. permutation-null 95th percentile 0.5042, p_perm = 0.000999), PG-CBM removes it on Λ (0.3499, p_perm = 1.0; paired ΔΛ −0.4160 [−0.3511, −0.1480]) while its accuracy non-inferiority margin (−0.03) was narrowly missed (Δ macro-F1 +0.0023 [−0.0319, +0.0486]); the S2 quadratic statistic disagrees (positive for every variant), so "concept leakage eliminated" is **not** claimed. The held-out-MoA and leave-one-compound-out non-inferiority tests were not met, and the JUMP-MOA primary leave-one-compound-out replication was **not supported** (near-chance accuracy 0.052/0.033 vs. 1/43 = 0.0233; the descriptive well-level random arm reproduces the direction). All tables are in `draft/paper.md` (Tables 1–21) with sources in `experiments/RESULTS.md` §11; summary notes live in `draft/paper_revision_notes.md`.
+
 ---
 
 ## Repository layout
@@ -31,8 +40,11 @@ experiments/             only the three small derived input tables:
   concept-bank.csv         14 concepts -> CellProfiler features, expected MoA links
   concept-features.csv     632 wells x 14 concept values
   splits/wells_632_metadata.csv  labels, compounds, doses, split fold columns
-scripts/                 original analysis scripts (reference implementation) and
-  bbbc021_image_urls.txt   the 55 public BBBC021 plate ZIP URLs
+scripts/                 audit analysis and release scripts (profile models, Λ/S2 metrics,
+  bbbc021_image_urls.txt   residual probe, ablations, held-out-MoA, LOCO, JUMP-MOA, figures) and
+                           the 55 public BBBC021 plate ZIP URLs
+kaggle/                  Kaggle kernel sources for the recorded method/replication runs
+                         (lambda_metric, lambda_fixedprobe, pgcbm_*, loco_*, jump_moa, bbcnn)
 ```
 
 Not in the repository (recreate or download): the BBBC021 images and MoA metadata
@@ -415,7 +427,10 @@ Run `python -m compileall -q src/conceptfaith tests` to syntax-check all files.
 ## Limitations / not implemented
 
 - **Nanda et al. 824-image, 10-class split** is not implemented as a training mode; the primary analysis uses the frozen 632-well splits (`wells_632_metadata.csv`). The existing `experiments/nanda/` metadata is untouched.
-- **TCAV / post-hoc VLM concept bank** is not implemented; the audited explainers are the profile models (`BB-LR`, `BB-MLP`, `CO-TRUE`, `vCBM`, `mCBM`, `IB-CBM`) and image-level `BB-CNN` with Grad-CAM for qualitative figures.
+- **TCAV / post-hoc VLM concept bank** is not implemented; the audited explainers are the profile models (`BB-LR`, `BB-MLP`, `CO-TRUE`, `vCBM`, `mCBM`, and — from protocol v2.0 — `PG-CBM`) and image-level `BB-CNN` with Grad-CAM for qualitative figures.
+- **Not run in the final audit:** `IB-CBM`, `BB-CNN` + Grad-CAM and all image-level splits/jitter/link concordance (no local TIFFs; ~41 GB), most section-8 ablations, and the Nanda-split comparability arm. These are listed as limitations in `draft/paper.md` §7 and `experiments/protocol.md` §12.
+- **Evaluation scope:** all reported numbers are computed on the frozen BBBC021 primary split and, for the replication arm, one JUMP-MOA plate at a single dose; the JUMP-MOA primary leave-one-compound-out arm is near chance, so its contrast is uninformative and the descriptive well-level random arm is not a generalization estimate.
 - No expert user study, generative counterfactuals, multi-dataset benchmark, or SAE pipeline (out of scope).
-- Full 4-fold × 5-seed training requires real data and GPU/time; validation in this repository is CPU-only (unit tests on synthetic data plus a real-data reproduction check of `BB-LR`/`CO-TRUE` as described above). Real 2×T4 DDP execution is unverified until the first Kaggle run.
+- Full 4-fold × 5-seed training requires real data and GPU/time; validation in this repository is CPU-only (unit tests on synthetic data plus a real-data reproduction check of `BB-LR`/`CO-TRUE` as described above). The recorded runs were executed as Kaggle kernels (`kaggle/`).
 - `DDIM`/SAM optimizers are not used; training follows the pre-registered AdamW/early-stopping protocol in `experiments/protocol.md`.
+- **Figures** `experiments/figures/fig7_pgcbm_concept_leakage.png` and `fig8_biology_arms.png` are produced by `scripts/build_pgcbm_figures.py` from the recorded JSON outputs; `scripts/export_method_tables.py` exports Tables 12–21 as CSV/Markdown, and `scripts/build_paper_bib.py` builds the 34-entry submission bibliography from `refs.bib`.
