@@ -1,0 +1,18 @@
+{
+  "id": "kamaleshcodes/conceptfaith-bio-jump-moa",
+  "title": "ConceptFaith-Bio jump moa",
+  "code_file": "main.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": false,
+  "enable_internet": true,
+  "dataset_sources": [
+    "kamaleshcodes/conceptfaith-bio-pgcbm-audit-inputs"
+  ],
+  "kernel_sources": [],
+  "competition_sources": [],
+  "keywords": [
+    "biology"
+  ]
+}
