@@ -1,0 +1,18 @@
+{
+  "id": "kamaleshcodes/conceptfaith-bio-emb-dinov2b-perchannel",
+  "title": "ConceptFaith-Bio emb dinov2b perchannel",
+  "code_file": "main.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": false,
+  "enable_internet": true,
+  "dataset_sources": [
+    "kamaleshcodes/conceptfaith-bio-embedding-inputs"
+  ],
+  "kernel_sources": [],
+  "competition_sources": [],
+  "keywords": [
+    "biology"
+  ]
+}

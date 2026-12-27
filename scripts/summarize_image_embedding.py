@@ -90,8 +90,27 @@ def main() -> int:
         if lam and lam.get("paired"):
             paired[bb] = lam["paired"]
 
+    # BH-FDR across the four secondary backbones (protocol v3.0: descriptive, BH-FDR)
+    def bh(pvals: dict):
+        items = [(k, float(v)) for k, v in pvals.items() if v is not None]
+        items.sort(key=lambda kv: kv[1])
+        m = len(items)
+        q, prev = {}, 1.0
+        for i in range(m - 1, -1, -1):
+            k, p = items[i]
+            prev = min(prev, p * m / (i + 1))
+            q[k] = prev
+        return q
+
+    bh_fdr = {}
+    for model in ("EB-CBM", "EB-mCBM"):
+        pv = {r["backbone"]: r["p_perm"] for r in rows
+              if r["model"] == model and r["backbone"] in SECONDARY}
+        if pv:
+            bh_fdr[model] = {"p_perm": pv, "q_BH_4_secondaries": bh(pv)}
+
     out = {"protocol": "v3.0 (image-embedding replication of Lambda)", "gate": gate,
-           "rows": rows, "paired": paired}
+           "rows": rows, "paired": paired, "bh_fdr_secondaries": bh_fdr}
     (MET / "summary.json").write_text(json.dumps(out, indent=2))
 
     lines = ["# Protocol v3.0 — image-embedding replication of Λ (summary)", "",
