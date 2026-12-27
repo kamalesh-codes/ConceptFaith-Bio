@@ -39,6 +39,10 @@ def main():
         used |= {k.strip() for k in m.group(1).split(",")}
     for m in re.finditer(r"\[@([A-Za-z0-9_\-:]+)\]", text):
         used.add(m.group(1))
+    # multi-key brackets, e.g. [@a; @b]
+    for m in re.finditer(r"\[((?:@[A-Za-z0-9_\-:]+\s*;\s*)+@[A-Za-z0-9_\-:]+)\]", text):
+        for k in m.group(1).split(";"):
+            used.add(k.strip().lstrip("@"))
     # bare [key] patterns matching known bibkeys or key-looking tokens
     for m in re.finditer(r"\[([A-Za-z][A-Za-z0-9_\-]+(?:,\s*[A-Za-z][A-Za-z0-9_\-]+)*)\]", text):
         for k in m.group(1).split(","):
