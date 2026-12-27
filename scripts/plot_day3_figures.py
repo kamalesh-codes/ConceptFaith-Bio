@@ -65,7 +65,7 @@ ax.set_title("Pre-registered directional links: oriented AUROC (>.5 = concordant
 cbar = fig.colorbar(im, ax=ax, fraction=0.045, pad=0.04)
 cbar.set_label("Oriented AUROC", fontsize=8)
 fig.tight_layout()
-fig.savefig(DAY3 / "fig_link_oriented_auroc.png", dpi=200)
+fig.savefig(DAY3 / "fig_link_oriented_auroc.png", dpi=200, bbox_inches="tight")
 plt.close(fig)
 
 print("saved figures to", DAY3)

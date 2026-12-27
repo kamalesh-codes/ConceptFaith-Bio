@@ -42,7 +42,7 @@ jump = json.loads((JMP / "jump_moa_summary.json").read_text())
 ABL_KEYS = ["vCBM", "PG-CBM_primary", "PG-CBM_ablate_ld0", "PG-CBM_ablate_sc0",
             "PG-CBM_ablate_hsic", "PG-CBM_ablate_shuffle_sc"]
 ABL_LABELS = ["vCBM", "PG-CBM\n(primary)", "λ_ld=0\n(SC only)", "λ_sc=0\n(LD only)",
-              "HSIC\n(LD surrogate)", "shuffled-SC\n(λ_ld=1)"]
+              "HSIC\n(surrogate)", "shuffled-SC\n(λ_ld=1)"]
 PERF_KEYS = ["vCBM_primary", "pgcbm_primary", "pgcbm_ablate_ld0", "pgcbm_ablate_sc0",
              "pgcbm_ablate_hsic", "pgcbm_ablate_shuffle_sc"]
 DIAG_KEYS = ["vCBM", "mCBM", "PG-CBM_primary", "PG-CBM_ablate_ld0",
@@ -50,7 +50,7 @@ DIAG_KEYS = ["vCBM", "mCBM", "PG-CBM_primary", "PG-CBM_ablate_ld0",
 DIAG_LABELS = ["vCBM", "mCBM", "PG-CBM (primary)", "PG-CBM λ_ld=0", "PG-CBM λ_sc=0",
                "PG-CBM HSIC surrogate", "PG-CBM shuffled-SC"]
 JMP_ARMS = ["primary", "random", "sec_nikon", "sec_pe", "sec_moldev", "sec_us"]
-JMP_LABELS = ["primary\nLOCO (5 seeds)", "random\n2-fold (5 seeds)", "sec_nikon\n(2 seeds)",
+JMP_LABELS = ["primary LOCO\n(5 seeds)", "random 2-fold\n(5 seeds)", "sec_nikon\n(2 seeds)",
               "sec_pe\n(2 seeds)", "sec_moldev\n(2 seeds)", "sec_us\n(2 seeds)"]
 
 manifest: dict = {}
@@ -97,11 +97,12 @@ for i, k in enumerate(ABL_KEYS):
     ax.bar(i, d["lambda_mean"], 0.64, color=VAR_COL[i], alpha=0.88)
     ax.errorbar(i, d["lambda_mean"], yerr=d["lambda_sd"], fmt="none", ecolor="black", capsize=3, lw=1.2)
     ax.hlines(d["null"]["lambda_q95"], i - 0.32, i + 0.32, color="black", lw=1.6, ls=(0, (4, 2)))
-    ax.text(i, d["lambda_mean"] + d["lambda_sd"] + 0.03, f"{d['lambda_mean']:.4f}", ha="center", fontsize=7)
+    top = max(d["lambda_mean"] + d["lambda_sd"], d["null"]["lambda_q95"]) + 0.03
+    ax.text(i, top, f"{d['lambda_mean']:.4f}", ha="center", fontsize=7)
     rec("fig7B_ablation_lambda", k, {"lambda_mean": d["lambda_mean"], "lambda_sd": d["lambda_sd"],
                                      "null_q95": d["null"]["lambda_q95"], "p_perm": d["p_perm"],
                                      "leakage_present": d["leakage_present"]})
-ax.set_xticks(x); ax.set_xticklabels(ABL_LABELS, fontsize=6.9)
+ax.set_xticks(x); ax.set_xticklabels(ABL_LABELS, fontsize=6.3)
 ax.set_ylim(0, 1.0)
 ax.set_ylabel("Λ (macro one-vs-rest AUROC)")
 ax.set_title("B. Ablation matrix: Λ vs. permutation null (5 seeds)")
@@ -116,12 +117,13 @@ for i, k in enumerate(ABL_KEYS):
     ax.scatter(np.full(len(q["T_seed"]), i) + np.linspace(-0.12, 0.12, len(q["T_seed"])),
                q["T_seed"], s=12, color="black", zorder=5)
     ax.hlines(q["null_T_q95"], i - 0.32, i + 0.32, color="black", lw=1.6, ls=(0, (4, 2)))
-    ax.text(i, q["T_mean"] + 0.025, f"{q['T_mean']:.4f}", ha="center", fontsize=7)
+    top = max(max(q["T_seed"]), q["null_T_q95"], q["T_mean"]) + 0.02
+    ax.text(i, top, f"{q['T_mean']:.4f}", ha="center", fontsize=7)
     rec("fig7C_s2_T", k, {"T_mean": q["T_mean"], "null_T_q95": q["null_T_q95"], "p_perm_T": q["p_perm_T"]})
-ax.set_xticks(x); ax.set_xticklabels(ABL_LABELS, fontsize=6.9)
-ax.set_ylim(0, 0.8)
+ax.set_xticks(x); ax.set_xticklabels(ABL_LABELS, fontsize=6.3)
+ax.set_ylim(0, 0.95)
 ax.set_ylabel("S2 quadratic statistic T")
-ax.set_title("C. Secondary S2 residual label-structure (all p_perm = 0.000999)")
+ax.set_title("C. Secondary S2 residual label-structure\n(all p$_{perm}$ = 0.000999)")
 ax.plot([], [], color="black", ls=(0, (4, 2)), lw=1.6, label="null q95")
 ax.legend(fontsize=6.8, loc="upper right")
 
@@ -131,13 +133,16 @@ for i, k in enumerate(PERF_KEYS):
     d = audit["model_performance"][k]
     ax.errorbar(i, d["macro_f1_12_mean"], yerr=d["macro_f1_12_sd"], fmt="o",
                 color=VAR_COL[i], ms=6, capsize=4, lw=1.6)
-    ax.text(i + 0.13, d["macro_f1_12_mean"], f"{d['macro_f1_12_mean']:.4f}", fontsize=7, va="center")
+    last = i == len(PERF_KEYS) - 1
+    ax.text(i + (0.06 if last else 0.0), d["macro_f1_12_mean"] + d["macro_f1_12_sd"] + 0.003,
+            f"{d['macro_f1_12_mean']:.4f}", ha=("right" if last else "center"),
+            va="bottom", fontsize=7)
     rec("fig7D_macro_f1", k, {"macro_f1_12_mean": d["macro_f1_12_mean"],
                               "macro_f1_12_sd": d["macro_f1_12_sd"],
                               "accuracy_12_mean": d["accuracy_12_mean"]})
 ax.axhline(audit["model_performance"]["vCBM_primary"]["macro_f1_12_mean"], color=COL["vCBM"],
            ls=":", lw=1.2)
-ax.set_xticks(np.arange(len(PERF_KEYS))); ax.set_xticklabels(ABL_LABELS, fontsize=6.9)
+ax.set_xticks(np.arange(len(PERF_KEYS))); ax.set_xticklabels(ABL_LABELS, fontsize=6.3)
 ax.set_ylim(0.74, 0.90)
 ax.set_ylabel("macro-F1 (12 MoA classes)")
 ax.set_title("D. Accuracy by variant (5 seeds, mean ± SD; axis from 0.74)")
@@ -157,7 +162,7 @@ ax.set_yticks(np.arange(len(DIAG_KEYS))); ax.set_yticklabels(DIAG_LABELS, fontsi
 ax.invert_yaxis()
 ax.set_xlabel("Λ (point and 95% compound-cluster bootstrap interval)")
 ax.set_xlim(0.1, 0.9)
-ax.set_title("E. D1 bootstrap diagnostic: fixed-probe (blue) vs. stored re-fit (red) CI")
+ax.set_title("E. D1 bootstrap diagnostic: fixed-probe (blue)\nvs. stored re-fit (red) CI")
 ax.plot([], [], color="#2C6FBB", lw=1.8, label="fixed-probe CI")
 ax.plot([], [], color="#C44E52", lw=1.8, label="stored re-fit CI")
 ax.plot([], [], "o", color="black", ms=4, label="point Λ")
@@ -174,7 +179,8 @@ for i, k in enumerate(pk):
     ax.plot([fci[0], fci[1]], [i - 0.14, i - 0.14], color="#2C6FBB", lw=1.8)
     ax.plot([rci[0], rci[1]], [i + 0.14, i + 0.14], color="#C44E52", lw=1.8)
     ax.plot(pt, i, "D", color="black", ms=4.5)
-    ax.text(pt - 0.012, i - 0.28, f"{pt:.4f}", ha="right", fontsize=7)
+    ax.text(pt - 0.012, i + (-0.28 if i > 0 else 0.28), f"{pt:.4f}", ha="right",
+            va=("baseline" if i > 0 else "top"), fontsize=7)
     rec("fig7F_paired_delta_lambda", k, {"delta_lambda_point": pt, "fixed_ci95": fci,
                                          "refit_ci95": rci})
 ax.axvline(0, color="grey", ls="--", lw=0.9)
@@ -183,7 +189,7 @@ ax.set_yticklabels([ABL_LABELS[ABL_KEYS.index(k)].replace("\n", " ") for k in pk
 ax.invert_yaxis()
 ax.set_xlabel("ΔΛ (variant − vCBM)")
 ax.set_xlim(-0.62, 0.10)
-ax.set_title("F. Paired ΔΛ vs. vCBM: point, fixed-probe and stored re-fit CI")
+ax.set_title("F. Paired ΔΛ vs. vCBM\n(point, fixed-probe and stored re-fit CI)")
 
 fig.tight_layout(h_pad=2.2, w_pad=1.4)
 fig.savefig(FIG / "fig7_pgcbm_concept_leakage.png", dpi=220)
@@ -206,11 +212,14 @@ rows_a.append(("Row 9 LOCO: 5-seed secondary", c["delta_macro"], c["bootstrap"][
 for i, (lab, pt, ci) in enumerate(rows_a):
     ax.plot([ci[0], ci[1]], [i, i], color="#4C72B0", lw=1.8)
     ax.plot(pt, i, "o", color="black", ms=4.5)
-    ax.text(ci[0] - 0.006, i, f"{pt:+.4f}", ha="right", va="center", fontsize=6.8)
+    if i > 0:
+        ax.text(pt, i - 0.30, f"{pt:+.4f}", ha="center", va="bottom", fontsize=6.8)
+    else:
+        ax.text(pt - 0.005, i + 0.30, f"{pt:+.4f}", ha="right", va="top", fontsize=6.8)
     rec("fig8A_oriented_auroc_contrasts", lab, {"delta_macro": pt, "ci95": ci})
-ax.axvline(0, color="grey", ls=":", lw=1.0)
-ax.axvline(-0.03, color="#C44E52", ls="--", lw=1.2)
-ax.text(-0.03, -0.95, "margin −0.03", color="#C44E52", fontsize=7, ha="center")
+ax.axvline(0, color="grey", ls=":", lw=1.0, label="Δ = 0")
+ax.axvline(-0.03, color="#C44E52", ls="--", lw=1.2, label="pre-registered margin −0.03")
+ax.legend(fontsize=6.8, loc="lower left", framealpha=0.9)
 ax.set_yticks(np.arange(len(rows_a)))
 ax.set_yticklabels([r[0] for r in rows_a], fontsize=7.2)
 ax.invert_yaxis()
@@ -233,17 +242,20 @@ rows_b = [
 for i, (lab, pt, ci) in enumerate(rows_b):
     ax.plot([ci[0], ci[1]], [i, i], color="#4C72B0", lw=1.8)
     ax.plot(pt, i, "o", color="black", ms=4.5)
-    ax.text(ci[0] - 0.003, i, f"{pt:+.4f}", ha="right", va="center", fontsize=6.8)
+    if i > 0:
+        ax.text(pt, i - 0.30, f"{pt:+.4f}", ha="center", va="bottom", fontsize=6.8)
+    else:
+        ax.text(pt + 0.004, i + 0.30, f"{pt:+.4f}", ha="left", va="top", fontsize=6.8)
     rec("fig8B_accuracy_contrasts", lab, {"delta_macro_f1": pt, "ci95": ci})
-ax.axvline(0, color="grey", ls=":", lw=1.0)
-ax.axvline(-0.03, color="#C44E52", ls="--", lw=1.2)
-ax.text(-0.03, 3.62, "margin −0.03", color="#C44E52", fontsize=7, ha="center")
+ax.axvline(0, color="grey", ls=":", lw=1.0, label="Δ = 0")
+ax.axvline(-0.03, color="#C44E52", ls="--", lw=1.2, label="pre-registered margin −0.03")
+ax.legend(fontsize=6.8, loc="lower left", framealpha=0.9)
 ax.set_yticks(np.arange(len(rows_b)))
 ax.set_yticklabels([r[0] for r in rows_b], fontsize=7.2)
 ax.invert_yaxis()
 ax.set_xlim(-0.075, 0.075)
 ax.set_xlabel("Δ macro-F1 (PG-CBM − vCBM, 95% CI)")
-ax.set_title("B. Accuracy contrasts vs. the −0.03 margin (CIs are the reported intervals)")
+ax.set_title("B. Accuracy contrasts vs. the −0.03 margin\n(CIs are the reported intervals)")
 
 # --- C. JUMP-MOA Lambda by arm ---------------------------------------------
 ax = axes[1, 0]
@@ -264,10 +276,10 @@ for j, m in enumerate(["vCBM", "PG-CBM"]):
         rec("fig8C_jump_lambda", f"{a}:{m}", {"lambda_mean": d["lambda_mean"], "lambda_sd": d["lambda_sd"],
                                               "null_q95": d["null_q95"], "p_perm": d["p_perm"],
                                               "leakage_present": d["leakage_present"]})
-ax.set_xticks(x); ax.set_xticklabels(JMP_LABELS, fontsize=6.9)
+ax.set_xticks(x); ax.set_xticklabels(JMP_LABELS, fontsize=6.6)
 ax.set_ylim(0, 0.72)
 ax.set_ylabel("Λ (macro one-vs-rest AUROC)")
-ax.set_title("C. JUMP-MOA concept leakage Λ by arm (dashed = null q95; * p_perm < 0.05)")
+ax.set_title("C. JUMP-MOA concept leakage Λ by arm\n(dashed = null q95; * p_perm < 0.05)")
 ax.legend(fontsize=7, loc="upper right")
 
 # --- D. JUMP-MOA accuracy vs chance ----------------------------------------
@@ -280,13 +292,12 @@ for j, m in enumerate(["vCBM", "PG-CBM"]):
         rec("fig8D_jump_accuracy", f"{a}:{m}",
             {"accuracy_mean": jump[a]["per_model"][m]["accuracy_mean"],
              "macro_f1_mean": jump[a]["per_model"][m]["macro_f1_mean"]})
-ax.axhline(1 / 43, color="grey", ls="--", lw=1.1)
-ax.text(len(JMP_ARMS) - 0.55, 1 / 43 + 0.008, "chance = 1/43 = 0.0233", fontsize=7, ha="right")
-ax.set_xticks(x); ax.set_xticklabels(JMP_LABELS, fontsize=6.9)
-ax.set_ylim(0, 0.40)
+ax.axhline(1 / 43, color="grey", ls="--", lw=1.1, label="chance = 1/43 = 0.0233")
+ax.set_xticks(x); ax.set_xticklabels(JMP_LABELS, fontsize=6.6)
+ax.set_ylim(0, 0.46)
 ax.set_ylabel("Accuracy (43 two-compound MoA classes)")
 ax.set_title("D. JUMP-MOA accuracy: LOCO arms sit near chance")
-ax.legend(fontsize=7, loc="upper left")
+ax.legend(fontsize=7, loc="upper center", ncol=3, framealpha=0.9)
 
 fig.tight_layout(h_pad=2.0, w_pad=1.2)
 fig.savefig(FIG / "fig8_biology_arms.png", dpi=220)

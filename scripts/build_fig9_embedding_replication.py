@@ -112,8 +112,8 @@ for i, bb in enumerate(BBS):
     # CI is the compound-bootstrap distribution of ΔΛ (centred on its bootstrap
     # mean, which sits slightly above the observed plug-in ΔΛ) -> draw the span,
     # the bootstrap mean, and the observed ΔΛ as separate marks.
-    ax.hlines(ci[0], x[i] - 0.16, x[i] + 0.16, color="black", lw=1.3, linestyle="--")
-    ax.hlines(ci[1], x[i] - 0.16, x[i] + 0.16, color="black", lw=1.3, linestyle="--")
+    ax.hlines(ci[0], x[i] - 0.12, x[i] + 0.12, color="#22467a", lw=1.2)
+    ax.hlines(ci[1], x[i] - 0.12, x[i] + 0.12, color="#22467a", lw=1.2)
     ax.vlines(x[i], ci[0], ci[1], color="#4C72B0", lw=2.2, alpha=0.75)
     ax.plot(x[i], d_mean, "o", color="#4C72B0", ms=5, zorder=3)
     ax.plot(x[i] + 0.0, d_obs, "D", color="black", ms=4.5, zorder=4)
@@ -143,13 +143,13 @@ for j, m in enumerate(models):
     for i, bb in enumerate(BBS):
         rec("C_macro_f1", f"{bb}|{m}", float(vals[i]))
 ax.axhline(0.50, color="red", lw=1.0, ls="--")
-ax.text(-0.42, 0.515, "pre-registered learnability gate 0.50", color="red", fontsize=6.8)
+ax.text(-0.42, 0.52, "pre-registered learnability gate 0.50", color="red", fontsize=6.8, va="bottom")
 ax.set_xticks(x)
 ax.set_xticklabels([LABEL[b] for b in BBS], fontsize=7.4)
 ax.set_ylabel("pooled OOF macro-F1 (12 MoA classes)")
-ax.set_ylim(0, 1.0)
+ax.set_ylim(0, 1.16)
 ax.set_title("C  Learnability (EB-CBM 5-seed pooled OOF)")
-ax.legend(fontsize=7, loc="lower right", frameon=False, ncol=3)
+ax.legend(fontsize=7, loc="upper center", frameon=False, ncol=3)
 
 # ------------------------------------------------------------------ panel D
 ax = axes[1, 1]
